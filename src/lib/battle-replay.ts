@@ -105,13 +105,20 @@ export const STATUS_INFO: Record<Status, { label: string; glyph: string; help: s
   wet: { label: "Trempé", glyph: "≋", help: "Un sort de foudre l'étourdira (son prochain tour).", bad: true },
   ignoreDef: { label: "Ignore DEF", glyph: "◉", help: "Sa prochaine attaque ignore une partie de la DEF de sa cible.", bad: false },
   intangible: { label: "Intouchable", glyph: "◌", help: "Aucun ennemi ne peut le viser ni le toucher.", bad: false },
+  smoke: { label: "Écran de fumée", glyph: "◌", help: "Hors d'atteinte des attaques ciblées ; les zones le touchent.", bad: false },
   charged: { label: "Concentration", glyph: "✊", help: "Sa prochaine attaque de base frappe très fort, ignore la DEF et ne s'esquive pas.", bad: false },
   susanoo: { label: "Susanoo parfait", glyph: "⛨", help: "Immunisé contre l'étourdissement, le sommeil, la peur et le sceau ; sorts Copie et Kyūbi.", bad: false },
   kannon: { label: "Kannon", glyph: "✋", help: "Chaque paume frappe deux fois.", bad: false },
   auraPierce: { label: "Projection d'aura", glyph: "✧", help: "Ignore une part de la DEF des ennemis.", bad: false },
   dread: { label: "Peur", glyph: "☠", help: "Chaque sort lancé a une chance sur deux de faire perdre le tour.", bad: true },
   puppet: { label: "Manipulé", glyph: "⛓", help: "Ses buffs profitent à ses ennemis, ses malus frappent ses alliés.", bad: true },
-  godHand: { label: "Main de Dieu", glyph: "✹", help: "Toutes ses attaques touchent tous les ennemis.", bad: false },
+  blessed: { label: "Auswählen", glyph: "✠", help: "Béni par Yhwach : +50 % de dégâts finaux. Yhwach peut retirer ce pouvoir à tout moment de son tour : la carte meurt.", bad: false },
+  toxic: { label: "Poison renforcé", glyph: "☣", help: "Subit plus de dégâts de poison.", bad: true },
+  antiMagic: { label: "Immunité magique", glyph: "⊘", help: "Les capacités magiques ennemies (dégâts et malus) ne la touchent pas.", bad: false },
+  noCrit: { label: "Plan de secours", glyph: "✕", help: "Ne peut plus faire de coup critique.", bad: true },
+  deathNote: { label: "Death Note", glyph: "✎", help: "Sous 30 % de ses PV max, la carte est exécutée (sauf les boss).", bad: true },
+  named: { label: "Nom marqué", glyph: "✍", help: "Subit 25 % de dégâts de plus à chaque coup reçu, sans plafond.", bad: true },
+  godHand: { label: "Main de Dieu", glyph: "✹", help: "Toutes ses attaques touchent tous les ennemis et ignorent toute la DEF ; ses sorts lui rendent 50 % des dégâts.", bad: false },
 };
 
 /** Nom du sort joué : attaque, affinité, secondaire, tertiaire ou ultime. */
@@ -247,7 +254,7 @@ export function replayStep(state: Replay, log: BattleEvent[]): Replay {
       break;
     case "ko":
       // Une carte tombée perd ses états : le moteur ne les retire pas du journal
-      patch(ev.target, { hp: 0, ko: true, exposed: false, weaken: false, elan: false, fx: [] });
+      patch(ev.target, { hp: 0, shield: 0, ko: true, exposed: false, weaken: false, elan: false, fx: [] });
       break;
     case "wave":
       // La vague suivante remplace tout le camp B

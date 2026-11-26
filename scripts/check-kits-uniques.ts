@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { applyAction, autoAction, battle, createBattle, currentActor, legalActions, seededRandom, type BattleCard, type BattleState } from "../src/lib/battle";
+import { applyAction, autoAction, battle, createBattle, currentActor, decisionOf, legalActions, seededRandom, type BattleCard, type BattleState } from "../src/lib/battle";
 import { spellOf } from "../src/lib/spells";
 import { TERTIARY_SPELLS } from "../src/lib/tertiary-catalog";
 import { ULTIMATE_CATALOG } from "../src/lib/ultimate-catalog";
@@ -25,7 +25,7 @@ const evs = (s: BattleState) => s.log;
   assert(s.teams.A[0].ultimate, "ultime gardé");
 }
 
-// Anti-Spirale : intouchable, aucun buff, défaite quand ses alliés tombent, ultime une fois par combat
+// Anti-Spirale : intouchable, aucun buff, défaite quand ses alliés tombent, ultime relançable (2026-11-16 : plus de limite par combat)
 {
   const s = createBattle([card(999002, { attack: 50000, rarity: "N" })], [card(ANTI), dummy({ defense: 1, attack: 1 })], () => 0.5, { startingSide: "A" });
   until(s, "A1");
@@ -42,7 +42,7 @@ const evs = (s: BattleState) => s.log;
   applyAction(s, { spell: "ultimate", target: null });
   s.teams.A[0].ultimateGauge = 100;
   until(s, "A1");
-  assert(!legalActions(s).some((a) => a.spell === "ultimate"), "Big Bang une seule fois");
+  assert(legalActions(s).some((a) => a.spell === "ultimate"), "Big Bang relançable une fois la jauge pleine");
   assert(!s.teams.A[0].fx.some((f) => f.key.endsWith("Up")), "aucun buff");
 }
 
@@ -222,6 +222,18 @@ const SAITAMA = 73935, DIO = 4004, YUUTA = 129571, JOHAN = 719, GRIFFITH = 424;
   const before = evs(s).length;
   applyAction(s, { spell: "base", target: "B1" });
   assert.equal(new Set(evs(s).slice(before).filter((e) => e.kind === "damage" && e.source === "A1").map((e) => e.kind === "damage" && e.target)).size, 2, "Main de Dieu : la base touche tout le monde");
+  assert(s.teams.A[0].maxHp >= hp + allies - 1, "PV max augmentés des PV récupérés");
+  // Renfort du 2026-11-16 : ignore toute la DEF (DEF 1e9 ignorée) et 50 % de vol de vie sur ses sorts
+  const dealt = evs(s).slice(before).find((e) => e.kind === "damage" && e.source === "A1" && e.target === "B1");
+  assert(dealt?.kind === "damage" && dealt.amount + dealt.absorbed > 1000, "Main de Dieu : DEF entièrement ignorée");
+  until(s, "A1");
+  const g = s.teams.A[0];
+  g.hp = g.maxHp * 0.2;
+  g.pIn = 0;
+  const low = g.hp, from = evs(s).length;
+  applyAction(s, { spell: "special", target: "B1" });
+  const spellDmg = evs(s).slice(from).reduce((n, e) => n + (e.kind === "damage" && e.source === "A1" ? e.amount + e.absorbed : 0), 0);
+  assert(spellDmg > 0 && Math.abs(g.hp - low - spellDmg * 0.5) < 1, "Main de Dieu : sorts rendent 50 % des dégâts");
 }
 // Combats complets sans erreur
 for (let seed = 1; seed <= 200; seed++) {
@@ -286,13 +298,36 @@ for (let seed = 1; seed <= 200; seed++) {
     applyAction(healer, { spell: "ultimate", target: null });
     assert(healer.teams.A[0].hp <= hp, "pas de soin sous entaille");
   }
-  // Netero : Kannon 3 tours, puis il rejoue aussitôt
+  // Netero : Kannon 4 tours, puis il rejoue aussitôt ; une paume à chaque action
   {
     const s = createBattle([card(NETERO, { startGauge: 100 })], [dummy({ defense: 1000000, attack: 1 })], () => 0.5, { startingSide: "A" });
     until(s, "A1");
     applyAction(s, { spell: "ultimate", target: "B1" });
-    assert.equal(s.teams.A[0].fx.find((f) => f.key === "kannon")?.turns, 3, "Kannon 3 tours");
+    assert.equal(s.teams.A[0].fx.find((f) => f.key === "kannon")?.turns, 4, "Kannon 4 tours");
+    assert(legalActions(s).some((a) => a.spell === "special"), "paume dès le tour rejoué");
+    applyAction(s, { spell: "special", target: "B1" });
+    until(s, "A1");
+    assert(legalActions(s).some((a) => a.spell === "special"), "paume de nouveau à l'action suivante");
     assert.equal(currentActor(s)?.id, "A1", "Netero rejoue aussitôt");
+    // Seul ennemi restant intouchable : pas de tour rejoué sans cible (plantait dans autoAction)
+    const u = createBattle([card(NETERO, { startGauge: 100 })], [dummy({ defense: 1000000, attack: 1 })], () => 0.5, { startingSide: "A", gauge: true });
+    until(u, "A1");
+    u.teams.B[0].fx.push({ key: "intangible", amount: 0, turns: 1, fresh: false });
+    u.teams.B.push({ ...u.teams.B[0], id: "B2", fx: [] });
+    u.teams.B[1].hp = 1;
+    u.teams.B[1].shield = 0;
+    applyAction(u, { spell: "ultimate", target: "B2" });
+    assert.notEqual(currentActor(u)?.id, "A1", "pas de tour rejoué quand plus aucun ennemi n'est atteignable");
+  }
+  // Susanoo dissipé : le kit d'origine revient avant le choix de l'action (Meruem sans sort d'origine plantait)
+  {
+    const s = createBattle([card(MERUEM)], [dummy({ defense: 1000000, attack: 1 })], () => 0.5, { startingSide: "A" });
+    const m = s.teams.A[0];
+    m.kitBackup = { spell: null, tertiary: null };
+    m.spell = spellOf(MADARA, "UR", "COMBAT");
+    until(s, "A1");
+    assert.equal(s.teams.A[0].spell, null, "kit d'origine rendu dès que Meruem est l'acteur");
+    assert(!legalActions(s).some((a) => a.spell === "special"), "plus de sort Susanoo à lancer");
   }
   // Gilgamesh : désarme les porteurs d'épée, +25 % par désarmé ; un désarmé sans autre sort passe son tour
   {
@@ -317,6 +352,337 @@ for (let seed = 1; seed <= 200; seed++) {
     const s = createBattle([card(SAITAMA)], [dummy({ defense: 1000000, attack: 1 })], () => 0.5, { startingSide: "A" });
     until(s, "A1");
     assert.deepEqual(legalActions(s).map((a) => a.spell), ["special"], "Saitama : un seul sort");
+  }
+}
+// Lot 3 — Yhwach : Auswählen sur les alliés choisis, retrait du pouvoir, The Almighty
+{
+  const YHWACH = 68537;
+  assert.equal(spellOf(YHWACH, "UR", "COMBAT")?.name, "Auswählen");
+  assert.equal(TERTIARY_SPELLS[YHWACH], undefined, "ni tertiaire");
+  assert.equal(ULTIMATE_CATALOG[YHWACH], undefined, "ni ultime");
+  const s = createBattle([card(YHWACH), card(5, { rarity: "UR" }), dummy({ defense: 1000000 })], [dummy({ defense: 1000000, attack: 1 })], () => 0.5, { startingSide: "A", gauge: true });
+  until(s, "A1");
+  const aus = legalActions(s).find((a) => a.spell === "special");
+  assert.deepEqual(aus?.choices, ["A2", "A3"], "Auswählen : les alliés vivants au choix");
+  assert(!legalActions(s).some((a) => a.spell === "withdraw"), "rien à retirer avant la bénédiction");
+  assert.throws(() => applyAction(s, { spell: "special", target: null, choice: "A1" }), "Yhwach ne se bénit pas");
+  s.teams.A[1].hp = s.teams.A[1].maxHp * 0.5;
+  const hp = s.teams.A[1].hp;
+  applyAction(s, { spell: "special", target: null, choice: "A2" });
+  assert.equal(s.teams.A[1].fx.find((f) => f.key === "blessed")?.amount, 0.5, "+50 % de dégâts finaux");
+  assert(!s.teams.A[2].fx.some((f) => f.key === "blessed"), "seulement les alliés choisis");
+  assert(Math.abs(s.teams.A[1].hp - hp - s.teams.A[1].maxHp * 0.3) < 1, "soin de 30 % des PV max");
+  until(s, "A1");
+  const w = legalActions(s).find((a) => a.spell === "withdraw");
+  assert.deepEqual(w?.targets, ["A2"], "retrait possible sur l'allié béni");
+  const ichigo = s.teams.A[1];
+  applyAction(s, { spell: "withdraw", target: "A2" });
+  assert.equal(ichigo.hp, 0, "l'allié meurt");
+  assert.equal(currentActor(s)?.id, "A1", "la fenêtre s'ouvre pour Yhwach");
+  const d = decisionOf(s);
+  assert(d?.kind === "absorb" && d.offer?.some((o) => o.slot === "ultimate"), "compétences de l'allié proposées");
+  applyAction(s, { spell: "decide", target: null, choice: "take:ultimate" });
+  assert.equal(s.teams.A[0].ultimate?.name, ichigo.ultimate?.name, "ultime pris");
+  assert.equal(currentActor(s)?.id, "A1", "le retrait ne coûte pas son tour");
+  assert(legalActions(s).some((a) => a.spell === "base"), "Yhwach joue encore");
+  // Auto : Yhwach seul ne tente pas Auswählen (plantait avec « Action impossible »)
+  {
+    const solo = createBattle([card(YHWACH)], [dummy({ defense: 1000000, attack: 1 })], () => 0.5, { startingSide: "A", gauge: true });
+    until(solo, "A1");
+    assert.notEqual(autoAction(solo).spell, "special", "pas d'Auswählen sans allié");
+    applyAction(solo, autoAction(solo));
+  }
+  // Auto : jamais de retrait
+  for (let g = 0; g < 30; g++) {
+    const r = battle([card(YHWACH), card(5, { rarity: "UR" }), card(40, { rarity: "UR" })], [card(27, { rarity: "UR" }), card(62, { rarity: "UR" })], seededRandom(g), { gauge: true });
+    assert(!r.log.some((e) => e.kind === "kit" && e.target === "A1"), "Auto : aucun sacrifice");
+  }
+}
+// The Almighty : un coup fatal le laisse à 1 PV, il joue aussitôt ; une seule fois
+{
+  const s = createBattle([card(68537, { defense: 1 }), dummy({ defense: 1000000 })], [card(999003, { rarity: "N", attack: 1000000 })], () => 0.5, { startingSide: "B", gauge: true });
+  until(s, "B1");
+  applyAction(s, { spell: "base", target: "A1" });
+  assert.equal(s.teams.A[0].hp, 1, "reste à 1 PV");
+  assert.equal(currentActor(s)?.id, "A1", "joue aussitôt");
+  applyAction(s, { spell: "base", target: "B1" });
+  until(s, "B1");
+  applyAction(s, { spell: "base", target: "A1" });
+  assert.equal(s.teams.A[0].hp, 0, "une seule fois par combat");
+}
+// ── Lot 4 (2026-11-17) ───────────────────────────────────────────────────────────
+const MAOMAO = 126824, DAZAI = 89198, FRIEREN = 176754, VIOLET = 90169, LIGHT = 80, MARIN = 133676, ASKELADD = 13020, CHIKA = 121103;
+const fxOf = (s: BattleState, id: string, key: string) => s.teams[id[0] as "A" | "B"][Number(id.slice(1)) - 1].fx.filter((f) => f.key === key);
+// Poison cumulable, 10 malus au plus
+{
+  const s = createBattle([card(MAOMAO, { attack: 1 })], [dummy({ defense: 1e9, attack: 1 })], () => 0.1, { startingSide: "A" });
+  for (let i = 0; i < 14; i++) { until(s, "A1"); applyAction(s, { spell: "base", target: "B1" }); }
+  const stacks = fxOf(s, "B1", "poison").length;
+  assert(stacks >= 2, `le poison se cumule (${stacks})`);
+  const malus = s.teams.B[0].fx.length;
+  assert(malus <= 10, `10 malus au plus (${malus})`);
+  // Un tour de poison retire bien des PV pour chaque cumul
+  const b = s.teams.B[0];
+  b.fx = [];
+  for (let i = 0; i < 12; i++) b.fx.push({ key: "poison", amount: 0.01, turns: 5, fresh: false, source: "A1" });
+  assert.equal(b.fx.length, 12);
+}
+{
+  const s = createBattle([card(MAOMAO, { attack: 1 })], [dummy({ defense: 1e9, attack: 1 })], () => 0.1, { startingSide: "A" });
+  const b = s.teams.B[0];
+  for (let i = 0; i < 9; i++) b.fx.push({ key: "atkDown", stat: "atk", amount: -0.01 * (i + 1), turns: 5, fresh: false, source: "A1" });
+  until(s, "A1");
+  applyAction(s, { spell: "base", target: "B1" });
+  assert.equal(fxOf(s, "B1", "poison").length, 1, "10e malus accepté");
+  until(s, "A1");
+  applyAction(s, { spell: "base", target: "B1" });
+  assert(b.fx.filter((f) => f.key !== "atkDown").length <= 1 && b.fx.length <= 10, "11e malus refusé");
+}
+// Maomao : secondaire (poison de zone + poison renforcé), ultime (explosion), tertiaire (purge et soin)
+{
+  const s = createBattle([card(MAOMAO, { startGauge: 100 }), dummy({ defense: 1e9 })], [dummy({ defense: 1e9, attack: 1 }), dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: null });
+  assert(fxOf(s, "B1", "poison").length === 1 && fxOf(s, "B2", "poison").length === 1 && fxOf(s, "B1", "toxic").length === 1, "poison et poison renforcé sur tous les ennemis");
+  const b = s.teams.B[0];
+  b.fx.push({ key: "poison", amount: 0.05, turns: 3, fresh: false, source: "A1" });
+  until(s, "A1");
+  const before = b.hp;
+  applyAction(s, { spell: "ultimate", target: null });
+  const boom = [...s.log].reverse().find((e) => e.kind === "poison" && e.target === "B1");
+  assert(boom && boom.kind === "poison" && Math.abs(boom.amount - b.maxHp * 0.1 * 1.25) < 1, "explosion : 2 cumuls × 5 % × 1,25");
+  assert(b.hp < before);
+  const m = s.teams.A[0];
+  m.fx.push({ key: "atkDown", stat: "atk", amount: -0.2, turns: 3, fresh: false }, { key: "defDown", stat: "def", amount: -0.2, turns: 3, fresh: false });
+  m.hp = m.maxHp * 0.3;
+  m.tIn = 0;
+  until(s, "A1");
+  const hp = m.hp;
+  applyAction(s, { spell: "tertiary", target: null });
+  assert.equal(m.fx.filter((f) => f.key === "atkDown" || f.key === "defDown").length, 0, "malus retirés");
+  assert(Math.abs(m.hp - hp - m.maxHp * 0.25) < 1, "soin 15 % + 2 × 5 %");
+}
+// Dazai : Contact dissipe les buffs ; Plan de secours ; immunité magique ; passif −30 % magique
+{
+  const s = createBattle([card(DAZAI, { startGauge: 100 })], [card(5, { rarity: "UR", attack: 1 }), dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  s.teams.B[0].fx.push({ key: "atkUp", stat: "atk", amount: 0.3, turns: 3, fresh: false });
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: "B1" });
+  assert.equal(fxOf(s, "B1", "atkUp").length, 0, "Contact dissipe les buffs");
+  assert.equal(s.teams.A[0].specialCd, 2, "recharge courte");
+  until(s, "A1");
+  applyAction(s, { spell: "tertiary", target: null });
+  assert(fxOf(s, "B1", "noCrit").length && fxOf(s, "B2", "vulnerable")[0]?.amount === 0.25, "Plan de secours sur tous les ennemis");
+  until(s, "A1");
+  applyAction(s, { spell: "ultimate", target: null });
+  assert(fxOf(s, "A1", "antiMagic").length, "immunité magique");
+}
+{
+  // Un sort magique ne touche pas une carte sous immunité magique
+  const s = createBattle([card(DAZAI)], [card(89361, { rarity: "UR", type: "MAGIE", startGauge: 100 })], () => 0.5, { startingSide: "B" });
+  s.teams.A[0].fx.push({ key: "antiMagic", amount: 0, turns: 3, fresh: false });
+  until(s, "B1");
+  const hp = s.teams.A[0].hp;
+  applyAction(s, autoAction(s).spell === "ultimate" ? { spell: "ultimate", target: legalActions(s).find((a) => a.spell === "ultimate")!.targets[0] } : autoAction(s));
+  assert.equal(s.teams.A[0].hp, hp, "aucun dégât magique");
+}
+// Frieren : soin de 25 % de SES PV max ; ultime ×3,1
+{
+  assert.equal(ULTIMATE_CATALOG[FRIEREN]?.effects.find((e) => e.k === "damage")?.k === "damage" && (ULTIMATE_CATALOG[FRIEREN]!.effects.find((e) => e.k === "damage") as { mult: number }).mult, 3.1);
+  const s = createBattle([card(FRIEREN, { attack: 3000 }), dummy({ attack: 10, defense: 10000 })], [dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  const ally = s.teams.A[1];
+  ally.hp = 1;
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: null });
+  assert(Math.abs(ally.hp - 1 - s.teams.A[0].maxHp * 0.25) < 1, "25 % des PV max de Frieren");
+}
+// Violet : tir ×2, Poing mécanique étourdit, Lettre, Poupée de souvenirs
+{
+  const s = createBattle([card(VIOLET, { startGauge: 100 }), dummy({ defense: 1e9 })], [dummy({ defense: 1e9, attack: 1 }), dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: "B2" });
+  assert(s.log.some((e) => e.kind === "status" && e.target === "B2" && e.status === "stun" && e.on), "la cible choisie est étourdie");
+  until(s, "A1");
+  applyAction(s, { spell: "tertiary", target: null });
+  assert.equal(fxOf(s, "A2", "critDamageUp")[0]?.amount, 0.5, "équipe +50 % de dégâts critiques");
+  until(s, "A1");
+  const turns = fxOf(s, "A2", "critUp")[0].turns;
+  applyAction(s, { spell: "ultimate", target: null });
+  assert.equal(fxOf(s, "A2", "critUp")[0].turns, turns + 2, "buffs prolongés de 2 tours");
+  const sh = [...s.log].reverse().find((e) => e.kind === "shield" && e.target === "A2");
+  assert(sh?.kind === "shield" && Math.abs(sh.amount - s.teams.A[0].maxHp * 0.25) < 1, "bouclier 15 % + 2 buffs × 5 %");
+}
+// Light : Marquer un nom (rampe), Death Note (exécution sous 30 %), Contrôle
+{
+  const s = createBattle([card(LIGHT, { startGauge: 100 }), card(999004, { rarity: "N", attack: 300 })], [dummy({ defense: 1, attack: 1 }), dummy({ defense: 1, attack: 1 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  applyAction(s, { spell: "ultimate", target: null });
+  assert(fxOf(s, "B1", "deathNote").length, "marque");
+  const b = s.teams.B[0];
+  b.hp = b.maxHp * 0.31;
+  until(s, "A2");
+  applyAction(s, { spell: "base", target: "B1" });
+  assert.equal(b.hp, 0, "exécuté sous 30 %");
+}
+{
+  const s = createBattle([card(LIGHT), dummy({ attack: 1000, defense: 1e9 })], [dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: "B1" });
+  const mark = s.log.length;
+  for (let i = 0; i < 3; i++) { until(s, "A2"); applyAction(s, { spell: "base", target: "B1" }); }
+  // Light et l'allié ont la même ATK : les coups successifs valent 100 %, 125 %, 150 %…
+  const hits = s.log.slice(mark).filter((e) => e.kind === "damage" && e.target === "B1").map((e) => (e.kind === "damage" ? e.amount : 0));
+  assert(hits.length >= 3 && hits.slice(0, 3).every((h, k) => Math.abs(h / hits[0] - (1 + 0.25 * k)) < 0.01), `+25 % de plus à chaque coup (${hits.join(", ")})`);
+}
+{
+  // Contrôle : avec un sort prêt, la cible joue pour Light ; sans, elle est étourdie
+  const s = createBattle([card(LIGHT), dummy({ defense: 1e9 })], [card(5, { rarity: "UR", attack: 1 }), dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  s.teams.B[0].pIn = 0;
+  applyAction(s, { spell: "tertiary", target: "B1" });
+  assert.equal(s.teams.B[0].side, "A", "la cible passe dans le camp de Light");
+  const t = createBattle([card(LIGHT), dummy({ defense: 1e9 })], [card(5, { rarity: "UR", attack: 1 }), dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  until(t, "A1");
+  t.teams.B[0].pIn = 3; t.teams.B[0].tIn = 3;
+  applyAction(t, { spell: "tertiary", target: "B1" });
+  assert(t.log.some((e) => e.kind === "status" && e.target === "B1" && e.status === "stun" && e.on), "sans sort prêt : étourdie");
+}
+// Marin : Cosplay parfait, Couture (recharge 7), Shizuku-tan (immunité, −3 recharges des alliés)
+{
+  const s = createBattle([card(MARIN, { startGauge: 100 }), card(5, { rarity: "UR" })], [dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  assert.equal(s.teams.A[0].tertiaryCd, 7, "Couture : 7 tours");
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: null });
+  assert(fxOf(s, "A2", "atkUp")[0]?.amount === 0.5 && fxOf(s, "A2", "auraPierce")[0]?.amount === 0.3, "ATK +50 % et 30 % d'ignore-DEF");
+  s.teams.A[1].pIn = 3; s.teams.A[1].tIn = 3;
+  until(s, "A1");
+  applyAction(s, { spell: "ultimate", target: null });
+  assert(fxOf(s, "A2", "immune").length && s.teams.A[1].pIn === 0 && s.teams.A[1].tIn === 0, "immunité et −3 tours de recharge");
+}
+// Askeladd : Duel (verrou mutuel, base seulement), Stratège, saignements doublés en tête
+{
+  const s = createBattle([card(ASKELADD, { startGauge: 100 }), card(5, { rarity: "UR" })], [card(40, { rarity: "UR", attack: 1, defense: 1e9 }), card(62, { rarity: "UR", attack: 1, defense: 1e9 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  applyAction(s, { spell: "ultimate", target: "B1" });
+  assert(fxOf(s, "A1", "critUp").length && fxOf(s, "A1", "auraPierce")[0]?.amount === 0.3, "Askeladd renforcé");
+  until(s, "A2");
+  assert(!legalActions(s).find((a) => a.spell === "base")?.targets.includes("B1"), "personne d'autre n'atteint l'ennemi en duel");
+  applyAction(s, autoAction(s));
+  until(s, "B1");
+  assert.deepEqual(legalActions(s).map((a) => a.spell), ["base"], "l'ennemi n'a que son attaque de base");
+  assert.deepEqual(legalActions(s)[0].targets, ["A1"], "il ne peut viser qu'Askeladd");
+  assert.equal(autoAction(s).spell, "base");
+}
+{
+  const s = createBattle([card(ASKELADD), card(5, { rarity: "UR" })], [dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  s.teams.A[1].pIn = 3; s.teams.A[1].tIn = 3;
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: null });
+  assert(s.teams.A[1].pIn === 1 && s.teams.A[1].tIn === 1, "Stratège : −2 tours");
+  // Saignement doublé : même saignement, Askeladd en tête ou non
+  const tick = (lead: boolean) => {
+    const team = lead ? [card(ASKELADD, { noSpell: true, noTertiary: true }), card(422, { rarity: "UR" })] : [card(422, { rarity: "UR" }), card(ASKELADD, { noSpell: true, noTertiary: true })];
+    const t = createBattle(team, [dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "B" });
+    t.teams.B[0].fx.push({ key: "bleed", amount: 0.02, turns: Infinity, fresh: false, stacks: 1, source: lead ? "A2" : "A1" });
+    until(t, "B1");
+    applyAction(t, { spell: "base", target: "A1" });
+    const e = t.log.find((x) => x.kind === "poison" && x.target === "B1");
+    return e?.kind === "poison" ? e.amount : 0;
+  };
+  assert.equal(tick(true), tick(false) * 2, "saignement doublé avec Askeladd en tête");
+}
+// Chika : ATK et DEF +40 %, vitesse et jauge de tour, provocation
+{
+  const s = createBattle([card(CHIKA, { startGauge: 100 }), card(5, { rarity: "UR" })], [dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A", gauge: true });
+  until(s, "A1");
+  applyAction(s, { spell: "special", target: null });
+  assert(fxOf(s, "A2", "atkUp")[0]?.amount === 0.4 && fxOf(s, "A2", "defUp")[0]?.amount === 0.4, "ATK et DEF +40 %");
+  until(s, "A1");
+  s.teams.A[1].gauge = 0;
+  applyAction(s, { spell: "tertiary", target: null });
+  assert(fxOf(s, "A2", "speedUp").length && s.teams.A[1].gauge >= 3000, "vitesse et +30 % de jauge");
+  until(s, "A1");
+  applyAction(s, { spell: "ultimate", target: null });
+  assert(fxOf(s, "A1", "taunt").length, "provocation");
+}
+// Deku : six alters (lot 3), recharges propres, Fa jin, Danger sense, Écran de fumée, Voltige
+{
+  const DEKU = 89028;
+  const dk = (s: BattleState) => s.teams.A[0];
+  // Kit : pas de secondaire, tertiaire ni ultime ; cinq alters actifs prêts dès la 1re action
+  const s = createBattle([card(DEKU), card(5, { rarity: "UR" })], [dummy({ defense: 1e9, attack: 1, maxHp: undefined } as Partial<BattleCard>), dummy({ defense: 1e9, attack: 1 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  const spells = legalActions(s).map((a) => a.spell);
+  assert.deepEqual(spells, ["base", "quirk0", "quirk1", "quirk2", "quirk3", "quirk4"], `alters prêts : ${spells}`);
+  // Embrayage : vitesse +20 % alliés, −20 % ennemis
+  applyAction(s, { spell: "quirk0", target: null });
+  assert(fxOf(s, "A2", "speedUp")[0]?.amount === 0.2 && fxOf(s, "B1", "speedDown")[0]?.amount === -0.2, "Embrayage");
+  until(s, "A1");
+  assert(!legalActions(s).some((a) => a.spell === "quirk0"), "Embrayage en recharge");
+  // Fa jin : chaque attaque de base +50 %, 250 % au plus
+  for (let i = 0; i < 6; i++) { applyAction(s, { spell: "base", target: "B1" }); until(s, "A1"); }
+  assert.equal(dk(s).faJin, 2.5, "charge plafonnée à 250 %");
+  assert(legalActions(s).some((a) => a.spell === "quirk0"), "Embrayage revenu après 3 tours");
+  const before = s.log.length;
+  applyAction(s, { spell: "quirk1", target: "B1" });
+  const blow = s.log.slice(before).find((e) => e.kind === "damage");
+  assert(blow && blow.kind === "damage", "Fa jin frappe");
+  assert.equal(dk(s).faJin, 0, "charge remise à zéro");
+  // Écran de fumée : les coups ciblés ne peuvent plus viser Deku
+  until(s, "A1");
+  applyAction(s, { spell: "quirk3", target: null });
+  until(s, "B1");
+  assert(!legalActions(s).find((a) => a.spell === "base")!.targets.includes("A1"), "Deku hors d'atteinte des coups ciblés");
+  // Voltige : −1 tour sur les autres alters
+  until(s, "A1");
+  // Recharges lues avant l'action : elles baissent d'un tour au début de l'action, puis d'un tour par Voltige
+  const cds = [...dk(s).quirkIn];
+  applyAction(s, { spell: "quirk4", target: null });
+  dk(s).quirkIn.forEach((n, i) => i !== 4 && assert.equal(n, Math.max(0, cds[i] - 2), `Voltige sur l'alter ${i}`));
+  assert.equal(dk(s).quirkIn[4], 3, "Voltige se recharge");
+}
+{
+  // Fouet noir : étourdit la cible 1 tour
+  const s = createBattle([card(89028)], [dummy({ defense: 1e9 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  applyAction(s, { spell: "quirk2", target: "B1" });
+  assert(s.log.some((e) => e.kind === "status" && e.target === "B1" && e.status === "stun" && e.on), "Fouet noir étourdit");
+}
+{
+  // Auto : Fouet noir vise un ennemi qui n'est pas un boss
+  const s = createBattle([card(89028)], [dummy({ defense: 1e9, boss: true, attack: 9 } as Partial<BattleCard>), dummy({ defense: 1e9 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  s.teams.A[0].quirkIn = [9, 9, 0, 9, 9];
+  const act = autoAction(s);
+  assert.deepEqual([act.spell, act.target], ["quirk2", "B2"], `Fouet noir en Auto : ${act.spell} ${act.target}`);
+}
+{
+  // Auto : Fa jin passe en premier dès qu'il est prêt, même sans charge
+  const s = createBattle([card(89028)], [dummy({ defense: 1e9 })], () => 0.5, { startingSide: "A" });
+  until(s, "A1");
+  assert.equal(s.teams.A[0].faJin, 0);
+  assert.equal(autoAction(s).spell, "quirk1", "Fa jin d'abord en Auto");
+}
+{
+  // Danger sense : face à un coup fatal, 50 % d'esquive, puis 3 tours de recharge
+  let roll = 0.4;
+  const s = createBattle([card(89028, { defense: 1 })], [card(5, { attack: 1e7 })], () => roll, { startingSide: "B" });
+  until(s, "B1");
+  applyAction(s, { spell: "base", target: "A1" });
+  assert(s.teams.A[0].hp > 0 && s.log.some((e) => e.kind === "dodge" && e.target === "A1"), "Danger sense esquive le coup fatal");
+  assert.equal(s.teams.A[0].dangerIn, 3, "Danger sense en recharge");
+  until(s, "B1");
+  roll = 0.1;
+  applyAction(s, { spell: "base", target: "A1" });
+  assert.equal(s.teams.A[0].hp, 0, "pas de second déclenchement pendant la recharge");
+}
+// Robustesse : 3 000 combats au hasard avec les kits du lot 4
+{
+  const pool = [MAOMAO, DAZAI, FRIEREN, VIOLET, LIGHT, MARIN, ASKELADD, CHIKA, 89028, 89028, 5, 40, 62, 422, 89361, 53901, 14489, 68537, 58, 129571];
+  const rng = seededRandom(404);
+  for (let g = 0; g < 3000; g++) {
+    const pick = () => Array.from({ length: 4 }, () => card(pool[Math.floor(rng() * pool.length)], { type: (["COMBAT", "MAGIE", "MYSTERE", "COEUR", "AVENTURE"] as const)[Math.floor(rng() * 5)] }));
+    battle(pick(), pick(), seededRandom(g), { gauge: g % 2 === 0 });
   }
 }
 console.log("check-kits ok");

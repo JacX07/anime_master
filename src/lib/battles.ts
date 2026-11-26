@@ -12,7 +12,7 @@ import { adventureLock } from "./adventure-state";
 import type { BattleMode, CardType, Rarity, TeamKind } from "../generated/prisma/enums";
 import type { Prisma } from "../generated/prisma/client";
 import {
-  BATTLE, applyAction, autoAction, battle, createBattle, currentActor, decisionOf, legalActions, seededRandom, type DecisionView,
+  BATTLE, applyAction, autoAction, battle, createBattle, currentActor, decisionOf, legalActions, seededRandom, isSpell, spellWaits, type DecisionView,
   type Action, type BattleCard, type BattleEvent, type BattleState, type Side, type Spell, type UnitId, timeline,
 } from "./battle";
 import { prisma } from "./db";
@@ -773,12 +773,7 @@ async function toView(row: BattleRow, st: BattleState | null, from = 0): Promise
     decision: running ? decisionOf(st) : null,
     // Le compteur avance une fois par tour, même après un buff instantané.
     wait: running
-      ? Object.fromEntries((["A", "B"] as const).flatMap((side) => st.teams[side].flatMap((u) => [
-          [u.id, Math.max(0, u.spellIn - (u.continuingTurn ? 0 : 1))],
-          [`${u.id}:special`, Math.max(0, u.pIn - (u.continuingTurn ? 0 : 1))],
-          [`${u.id}:tertiary`, Math.max(0, u.tIn - (u.continuingTurn ? 0 : 1))],
-          [`${u.id}:ultimate`, Math.max(0, BATTLE.ultimateGaugeMax - u.ultimateGauge)],
-        ])))
+      ? spellWaits(st)
       : {},
     timeline: running ? timeline(st, 5) : [],
     characters: await charactersOf(teams),
@@ -831,7 +826,8 @@ export async function getEnergy(userId: string, now = new Date()) {
 }
 
 /** Lance un combat avec l'équipe d'attaque du joueur. Automatique : calculé en entier. Manuel : un seul en cours à la fois. */
-export async function startBattle(userId: string, opponent: string, manual: boolean, now = new Date(), storyCardIds?: string[]): Promise<BattleView> {
+export async function startBattle(userId: string, opponent: string, manual: boolean, now = new Date(), storyCardIds?: string[], seed = Math.floor(Math.random() * 2 ** 31)): Promise<BattleView> {
+  // `seed` : tirage du combat, fixé seulement par les tests pour qu'ils soient reproductibles.
   // `storyCardIds` : composition choisie à l'écran de préparation (tous les modes depuis la v0.3.0 ; duo en histoire seulement).
   const adventureMode = opponent.startsWith("dungeon:") ? "dungeon" : opponent.startsWith("raid:") ? "raid" : opponent.startsWith("tower:") ? "tower" : null;
   if (adventureMode) {
@@ -885,7 +881,6 @@ export async function startBattle(userId: string, opponent: string, manual: bool
   const mine = fitted.map((s) => ({ ...toBattleCard(s.character, s.stars, s.weaponKey), artifactStats: s.artifactStats }));
   const foes = emperor ? await emperorFoes(emperor) : null;
   const teams: BattleTeams = { A: mine, B: foes ? foes.first : await opponentCards(opponent), ...(foes?.waves.length ? { waves: foes.waves, maxRounds: BATTLE.maxRounds * (foes.waves.length + 1) } : {}), scheduler: "gauge-v1", elements: "elements-v1", ...(dungeonLevel ? { spellFxUnlocked } : {}), ...(mode === "TEST" ? {} : { timeout: "attacker-loses-v1" as const }) };
-  const seed = Math.floor(Math.random() * 2 ** 31);
   if (!manual) {
     const result = battle(teams.A, teams.B, seededRandom(seed), { gauge: true, timeoutLoser: teams.timeout ? "A" : undefined, ...wavesOf(teams) });
     const row = await prisma.$transaction(async (tx) => {
@@ -926,7 +921,6 @@ export async function getBattle(userId: string, battleId: string): Promise<Battl
   return toView(row, replay(row.teams as unknown as BattleTeams, row.seed, row.actions as unknown as Action[]));
 }
 
-const isSpell = (x: unknown): x is Spell => x === "base" || x === "affinity" || x === "special" || x === "tertiary" || x === "ultimate" || x === "decide";
 
 /** Mode manuel : joue le choix du joueur, puis les cartes adverses, jusqu'au prochain choix. Renvoie les nouveaux événements. */
 export async function playAction(userId: string, battleId: string, action: Action | null, now = new Date(), expectedSteps?: number, toEnd = false): Promise<BattleView> {

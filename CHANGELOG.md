@@ -11,7 +11,7 @@ La mise à jour v0.4.0 prépare une nouvelle interface PC et mobile, un combat p
 - **Un nouvel accueil Violet nuit**, avec un personnage de ta collection mis en avant, une reprise de l’histoire et des accès rapides aux activités.
 - **Cinq onglets sur mobile** : Accueil, Collection, Jouer au centre, Invocation et Menu. Le Marché et les fonctions secondaires restent accessibles depuis le Menu ; le chat dispose de son propre accès.
 - **Des sorts en éventail**, une fiche détaillée qui reste ouverte après un appui long et une interface de combat dégagée.
-- **De nouveaux kits et passifs** pour Madara, Netero, Anti-Spirale, Meruem, Saitama, Dio, Yuuta, Johan, Griffith et les quatre empereurs, ainsi que des ajustements pour Aizen, Toji, Momo et Sukuna.
+- **De nouveaux kits et passifs** pour Madara, Netero, Anti-Spirale, Meruem, Saitama, Dio, Yuuta, Johan, Griffith, Dazai, Maomao, Frieren, Violet, Light, Marin, Askeladd, Chika, Deku et les quatre empereurs, ainsi que des ajustements pour Aizen, Toji, Momo et Sukuna.
 
 ### Accueil, navigation et écrans de gestion
 
@@ -25,6 +25,11 @@ La mise à jour v0.4.0 prépare une nouvelle interface PC et mobile, un combat p
 - **Illustrations d’équipement** : visuels dédiés aux quatre pièces des sets Fairy Tail, Bleach, Attaque des Titans et Demon Slayer.
 - **Carte de l’histoire** : jalons et étoiles allégés ; suppression des rectangles et des libellés « Combat N » qui se chevauchaient.
 
+### Recharges et ultimes
+
+- **Secondaire et tertiaire** : se rechargent en 3 tours (avant 5 et 7) ; l'éveil retire toujours un tour.
+- **Ultimes** : plus de limite d'une fois par combat (Griffith, Madara, Anti-Spirale) ; chaque ultime se relance dès que sa jauge est pleine. En contrepartie, le Big Bang de l'Anti-Spirale passe de ×3 à ×2 ATK.
+
 ### Kits revus
 
 - **Gojo** : Extension du territoire étourdit les quatre ennemis.
@@ -33,12 +38,23 @@ La mise à jour v0.4.0 prépare une nouvelle interface PC et mobile, un combat p
 - **Shigeo** : ???% — Explosion frappe tous les ennemis.
 - **Maomao** : nouveau passif, immunisée contre le poison, la brûlure et le saignement.
 - **Yuuta et Madara** : quand un ennemi lance un sort, une fenêtre propose de l'apprendre (Yuuta à 80 %, Madara à 100 % sous Susanoo), même pendant le tour adverse ; il remplace la copie précédente.
+- **Yhwach** : Auswählen bénit les alliés de ton choix (+50 % de dégâts finaux pendant 2 tours, soin de 30 % de leurs PV max). Pendant son tour, il peut retirer ce pouvoir : l'allié meurt et Yhwach prend une de ses compétences. Passif The Almighty : une fois par combat, un coup fatal le laisse à 1 PV et il joue aussitôt. En Auto, jamais de sacrifice.
 - **Chrollo** : Skill Hunter remplit un livre de deux pages avec les sorts ennemis ; livre plein, choisis la page à remplacer ou garde-le.
 - **Sukuna** : le Sanctuaire malveillant pose une entaille (8 % des PV max par tour, 2 tours) qui bloque les soins.
-- **Netero** : Hyakushiki Kannon dure 3 tours et Netero rejoue aussitôt.
+- **Netero** : Hyakushiki Kannon dure 4 tours et Netero rejoue aussitôt ; une paume à chaque action.
 - **Gilgamesh** : Ea désarme les porteurs d'épée pendant un tour (sans sort sans épée, ils passent leur tour), puis frappe tous les ennemis à ×2,1 ATK, +25 % par ennemi désarmé.
 - **Saitama** : plus d'attaque de base, seulement son coup de poing, prêt dès le premier tour.
 - **Madara** : Katon (×2,1) et Kyūbi (×3,3) brûlent au lieu d'empoisonner ; la Copie du Susanoo frappe à 100 %.
+- **Deku** : One For All remplace secondaire, tertiaire et ultime par six alters, chacun 3 tours de recharge : Embrayage (vitesse +20 % pour ses alliés, −20 % pour les ennemis, 2 tours), Fa jin (×2 ATK multiplié par la charge : +50 % par attaque de base, 250 % au plus), Fouet noir (étourdit un ennemi), Écran de fumée (hors d'atteinte des attaques ciblées, 2 tours), Voltige (−1 tour sur ses autres alters) et Danger sense, passif : face à un coup fatal, son esquive monte à 50 %.
+- **Poison cumulable** : chaque poison posé s'ajoute aux précédents, quel que soit le lanceur. Une carte porte au plus 10 malus en même temps.
+- **Maomao** : son attaque de base a 70 % de chance d'empoisonner ; Herbes toxiques empoisonne tous les ennemis et renforce leurs poisons de 25 % ; Remède de l'apothicaire purge l'équipe et la soigne (15 % des PV max de Maomao, +5 % par malus retiré) ; Réaction toxique fait exploser chaque cumul de poison.
+- **Osamu Dazai** : Contact dissipe les buffs d'un ennemi (recharge 2 tours) ; Plan de secours : tous les ennemis subissent +25 % de dégâts et ne font plus de critique, 2 tours ; Annulation totale immunise l'équipe contre les capacités magiques, 2 tours. Passif : −30 % de dégâts des sorts magiques.
+- **Frieren** : la Magie de guérison soigne l'équipe de 25 % des PV max de Frieren ; Zoltraak céleste passe à ×3,1 ATK.
+- **Violet Evergarden** : tir de base ×2 ATK ; Poing mécanique (×3 ATK) étourdit la cible ; la Lettre donne à l'équipe +30 points de critique et +50 % de dégâts critiques, 3 tours ; Poupée de souvenirs prolonge de 2 tours les buffs des alliés et leur donne un bouclier.
+- **Light Yagami** : Marquer un nom (+25 % de dégâts de plus à chaque coup reçu, 3 tours) ; Contrôle (la cible joue sa prochaine action contre son camp, sinon elle est étourdie) ; Death Note exécute un ennemi marqué qui passe sous 30 % de ses PV (sauf les boss).
+- **Marin Kitagawa** : Cosplay parfait (équipe ATK +50 % et 30 % d'ignore-DEF) ; Couture sur mesure (bouclier 30 %, DEF +28 %, recharge 7 tours) ; Shizuku-tan immunise l'équipe contre les malus et retire 3 tours de recharge aux sorts de ses alliés.
+- **Askeladd** : Duel de 3 tours (personne d'autre ne peut les attaquer, l'adversaire n'a que son attaque de base ; Askeladd gagne ignore-DEF, critique et dégâts critiques) ; Stratège retire 2 tours de recharge aux alliés ; en tête d'équipe, les saignements de son équipe sont doublés.
+- **Chika Fujiwara** : ATK et DEF +40 % pour l'équipe, 3 tours ; vitesse +30 % et jauge de tour ; Danse de Chika provoque tous les ennemis, 2 tours.
 
 ### Butins et taux affichés
 
@@ -77,7 +93,7 @@ La mise à jour v0.4.0 prépare une nouvelle interface PC et mobile, un combat p
 ### Isaac Netero — La progression des paumes
 
 - **Paumes** : frappe de base à 1,2× ATK, renforcée à chaque utilisation : 100 %, 125 %, 150 %, puis Paume zéro à 200 % de cette puissance. Après Paume zéro, la progression recommence.
-- **Recharge des Paumes** : deux actions, pour permettre leur utilisation pendant Kannon.
+- **Recharge des Paumes** : une action, une paume peut partir à chaque tour, y compris sous Kannon.
 - **Projection d’aura** : l’équipe ignore 30 % de la DEF et gagne 50 points de dégâts critiques pendant deux actions. L’ignore-DEF ne se cumule pas avec lui-même.
 - **Hyakushiki Kannon** : frappe immédiate à 1× ATK ; pendant deux tours personnels, les dégâts des paumes sont répétés. Les buffs, la jauge et la progression des paumes ne sont pas doublés.
 
@@ -102,7 +118,7 @@ La mise à jour v0.4.0 prépare une nouvelle interface PC et mobile, un combat p
 - **Johan — Élimination ciblée** : la cible subit 25 % de dégâts supplémentaires pendant trois tours.
 - **Griffith — Troupe du faucon** : placé en première position de la squad, donne +15 % d’ATK à toute l’équipe.
 - **Griffith — Charge du mercenaire** : frappe avec perforation de DEF et applique du saignement.
-- **Griffith — L’Éclipse** : une seule fois par combat, sacrifie ses alliés et déclenche leurs effets de mort. Griffith récupère leurs PV restants, gagne +50 % d’ATK et ses attaques touchent tous les ennemis jusqu’à la fin du combat. Réduit aussi la DEF adverse de 30 % pendant trois tours.
+- **Griffith — L’Éclipse** : sacrifie ses alliés et déclenche leurs effets de mort. Griffith récupère leurs PV restants (ses PV max augmentent d’autant), gagne +50 % d’ATK, et jusqu’à la fin du combat ses attaques touchent tous les ennemis en ignorant toute leur DEF ; ses sorts lui rendent 50 % des dégâts infligés. Réduit aussi la DEF adverse de 30 % pendant trois tours.
 
 ### Les quatre empereurs : compétences des cartes jouables
 

@@ -12,10 +12,11 @@ import { BLADE_USERS } from "./blade-users";
 import { damageKind } from "./damage-kind";
 import { BOSS_SKILLS } from "./boss-skills";
 import { basicAttackOf, type BasicAttack, type BasicRider } from "./basic-attacks";
-import { isSoloBuff, specialCooldownOf, spellOf, SPELL_COOLDOWN, SPELL_FIRST, type CharacterSpell, type Effect, type ModStat, type Scope } from "./spells";
+import { isSoloBuff, specialCooldownOf, spellOf, tertiaryCooldownOf, SPELL_FIRST, type CharacterSpell, type Effect, type ModStat, type Scope } from "./spells";
 import { balanceSecondary, powerTertiaryDamage } from "./character-skills";
 import { TERTIARY_SPELLS } from "./tertiary-catalog";
 import { ULTIMATE_CATALOG } from "./ultimate-catalog";
+import { DANGER_COOLDOWN, DANGER_DODGE, DEKU, FA_JIN_MAX, FA_JIN_STEP, isQuirk, QUIRK_COOLDOWN, QUIRK_SPELLS, QUIRKS, quirkIndex, type QuirkSpell } from "./quirks";
 
 export type Random = () => number;
 
@@ -127,7 +128,7 @@ export const BATTLE = {
   /** Actions du lanceur entre deux sorts affiliés ; le premier sort part à sa 2e action */
   spellCooldown: 3,
   /** Rechargement du sort tertiaire, en actions du lanceur. */
-  tertiaryCooldown: 7,
+  tertiaryCooldown: 3,
   /** Coefficient de balance des effets secondaires (les effets légers gardent leur identité). */
   secondaryEffectScale: 0.6,
   /** Le tertiaire doit au moins rivaliser avec une frappe de base. */
@@ -203,11 +204,11 @@ export interface BattleOptions {
   timeoutLoser?: Side;
 }
 
-export type Spell = "base" | "affinity" | "special" | "tertiary" | "ultimate" | "decide";
-/** Sorts réellement joués (une décision hors tour n'est pas une action) */
-export type ActionSpell = Exclude<Spell, "decide">;
+export type Spell = "base" | "affinity" | "special" | "tertiary" | "ultimate" | QuirkSpell | "decide" | "withdraw";
+/** Sorts réellement joués (une décision hors tour ou le retrait du pouvoir de Yhwach ne sont pas des actions) */
+export type ActionSpell = Exclude<Spell, "decide" | "withdraw">;
 /** Effets durables des sorts de personnage et des attaques de base personnalisées. */
-export type FxKey = `${ModStat}${"Up" | "Down"}` | "silence" | "immune" | "poison" | "regen" | "ignoreDef" | "taunt" | "reduce" | "stun" | "burn" | "wet" | "counter" | "zombie" | "seal" | "controlled" | "bloodlust" | "bleed" | "earth" | "swept" | "broken" | "vulnerable" | "titan" | "fear" | "sleep" | "devour" | "duel" | "intangible" | "charged" | "susanoo" | "kannon" | "gash" | "disarm" | "auraPierce" | "dread" | "puppet" | "godHand";
+export type FxKey = `${ModStat}${"Up" | "Down"}` | "silence" | "immune" | "poison" | "regen" | "ignoreDef" | "taunt" | "reduce" | "stun" | "burn" | "wet" | "counter" | "zombie" | "seal" | "controlled" | "bloodlust" | "bleed" | "earth" | "swept" | "broken" | "vulnerable" | "titan" | "fear" | "sleep" | "devour" | "duel" | "intangible" | "charged" | "susanoo" | "kannon" | "gash" | "disarm" | "auraPierce" | "dread" | "puppet" | "godHand" | "blessed" | "toxic" | "antiMagic" | "noCrit" | "deathNote" | "named" | "smoke";
 export type Status = "exposed" | "weaken" | "elan" | FxKey;
 /** Emplacement de sort remplaçable en combat (transformation, absorption) */
 export type KitSlot = "special" | "tertiary" | "ultimate";
@@ -216,11 +217,11 @@ export type KitSlot = "special" | "tertiary" | "ultimate";
 export interface Action {
   spell: Spell;
   target: UnitId | null;
-  /** Réponse à une décision en attente (`spell: "decide"`) : learn, ignore, page:0, page:1 */
+  /** Réponse à une décision en attente (`spell: "decide"`) : learn, ignore, page:0, page:1, take:<emplacement> ; Auswählen : alliés choisis, séparés par des virgules */
   choice?: string;
 }
 /** Décision hors tour (lot 3) : copie de Yuuta/Madara, vol de Chrollo */
-export interface PendingChoice { unit: UnitId; kind: "copy" | "steal"; spell: CharacterSpell; source: UnitId }
+export interface PendingChoice { unit: UnitId; kind: "copy" | "steal" | "absorb"; spell: CharacterSpell; source: UnitId; offer?: { slot: KitSlot; spell: CharacterSpell }[] }
 
 /** Une carte en combat, telle que l'affichage la voit. */
 export interface UnitView {
@@ -366,10 +367,17 @@ interface Unit {
   bookNext: number;
   /** Ultime « une fois par combat » déjà lancé */
   onceUsed: boolean;
+  /** The Almighty (Yhwach) : déjà sauvé d'un coup fatal */
+  almightyUsed: boolean;
   /** Meruem : absorption déjà faite */
   absorbed: boolean;
   /** Saitama : sorti du combat après son coup (ni K.O., ni ciblable, ne joue plus) */
   out: boolean;
+  /** Deku : alters actifs et leurs recharges (prêt quand ≤ 1), charge de Fa jin, recharge de Danger sense */
+  quirks: CharacterSpell[];
+  quirkIn: number[];
+  faJin: number;
+  dangerIn: number;
 }
 
 interface Fx {
@@ -384,21 +392,36 @@ interface Fx {
   stacks?: number;
   /** Duel : le seul ennemi qui peut encore atteindre le porteur */
   foe?: UnitId;
+  /** Duel d'Askeladd : le porteur ne peut atteindre que `foe` ; `bound` : il n'a que son attaque de base */
+  lock?: boolean;
+  bound?: boolean;
 }
-const MALUS = new Set<string>(["dread", "puppet", "sleep", "fear", "earth", "swept", "broken", "vulnerable", "bleed", "seal", "atkDown", "defDown", "critDown", "dodgeDown", "speedDown", "silence", "poison", "stun", "burn", "wet", "gash", "disarm"]);
+const MALUS = new Set<string>(["dread", "puppet", "sleep", "fear", "earth", "swept", "broken", "vulnerable", "bleed", "seal", "atkDown", "defDown", "critDown", "dodgeDown", "speedDown", "silence", "poison", "stun", "burn", "wet", "gash", "disarm", "toxic", "noCrit", "deathNote", "named"]);
+/** Lot 4 : une carte porte au plus 10 malus en même temps (chaque cumul de poison compte) */
+const MALUS_CAP = 10;
+/** Buffs dissipés (Contact de Dazai) ou prolongés (Poupée de souvenirs de Violet) ; les transformations ne sont pas des buffs */
+const BUFFS = new Set<string>(["atkUp", "defUp", "critUp", "critDamageUp", "dodgeUp", "speedUp", "immune", "regen", "reduce", "taunt", "counter", "bloodlust", "intangible", "auraPierce", "blessed", "antiMagic"]);
 const fxSum = (u: Unit, stat: ModStat) => u.fx.reduce((n, f) => (f.stat === stat ? n + f.amount : n), 0);
 const fxKeySum = (u: Unit, key: FxKey) => u.fx.reduce((n, f) => (f.key === key ? n + f.amount : n), 0);
 const hasFx = (u: Unit, key: FxKey) => u.fx.some((f) => f.key === key);
 /** Ennemis vivants que `u` peut atteindre : une carte en duel n'est atteignable que par son adversaire désigné. */
-const reachableFoes = (st: BattleState, u: Unit): Unit[] =>
-  alive(st, enemy(u.side)).filter((f) => !f.fx.some((x) => (x.key === "duel" && x.foe && x.foe !== u.id) || x.key === "intangible"));
+const reachableFoes = (st: BattleState, u: Unit): Unit[] => {
+  const all = alive(st, enemy(u.side)).filter((f) => !f.fx.some((x) => (x.key === "duel" && x.foe && x.foe !== u.id) || x.key === "intangible"));
+  // Duel d'Askeladd : chacun des deux ne peut atteindre que l'autre
+  const lock = u.fx.find((x) => x.key === "duel" && x.lock && x.foe);
+  const only = lock ? all.filter((f) => f.id === lock.foe) : [];
+  return only.length ? only : all;
+};
 /** Tous les ennemis vivants sont en duel avec un autre : la carte ne peut atteindre personne et passe son tour. */
 const cutOffByDuel = (st: BattleState, u: Unit) => alive(st, enemy(u.side)).length > 0 && reachableFoes(st, u).length === 0;
 /** Ennemis qu'une attaque à cible unique peut viser : seuls les provocateurs vivants s'il y en a */
 const foesFor = (st: BattleState, u: Unit): Unit[] => {
   const foes = reachableFoes(st, u);
   const taunters = foes.filter((f) => hasFx(f, "taunt"));
-  return taunters.length ? taunters : foes;
+  if (taunters.length) return taunters;
+  // Écran de fumée (Deku) : hors d'atteinte des coups ciblés, sauf s'il ne reste personne d'autre
+  const seen = foes.filter((f) => !hasFx(f, "smoke"));
+  return seen.length ? seen : foes;
 };
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 
@@ -478,8 +501,8 @@ function makeUnits(team: BattleCard[], side: Side, opts: BattleState["opts"]): U
       atk: card.attack * (1 + bonus[i] + aura[i] + (card.artifactStats?.attack ?? 0) + (w?.stats?.attack ?? 0)) + (card.artifactStats?.flatAttack ?? 0),
       def: card.defense * (1 + bonus[i] + (card.artifactStats?.defense ?? 0) + (w?.stats?.defense ?? 0)) + (card.artifactStats?.flatDefense ?? 0),
       cooldown: BATTLE.spellCooldown - (starsOf(card) >= BATTLE.secondaryCdStar ? 1 : 0),
-      specialCd: card.characterId === NETERO ? specialCooldownOf(NETERO) : SPELL_COOLDOWN - (starsOf(card) >= BATTLE.secondaryCdStar ? 1 : 0),
-      tertiaryCd: BATTLE.tertiaryCooldown - (starsOf(card) >= BATTLE.tertiaryCdStar ? 1 : 0),
+      specialCd: card.characterId === NETERO ? specialCooldownOf(NETERO) : specialCooldownOf(card.characterId) - (starsOf(card) >= BATTLE.secondaryCdStar ? 1 : 0),
+      tertiaryCd: tertiaryCooldownOf(card.characterId) - (starsOf(card) >= BATTLE.tertiaryCdStar ? 1 : 0),
       dodge: p?.kind === "dodge" ? p.chance : 0,
       spellIn: 2, held: 0, guard: 0, souls: 0, finalBonus: 0, soulTaken: false, shieldTaken: false, devoured: false, phased: false, exposed: false, weaken: 0, elan: 0,
       spell: rawSecondary ? (card.spell ? card.spell : balanceSecondary(rawSecondary, BATTLE.secondaryEffectScale)) : null,
@@ -489,7 +512,10 @@ function makeUnits(team: BattleCard[], side: Side, opts: BattleState["opts"]): U
       ultimate: opts.spells && !card.noUltimate ? card.ultimate ?? ULTIMATE_CATALOG[card.characterId] ?? null : null,
       ultimateGauge: (starsOf(card) >= 2 ? BATTLE.starGaugeStart : 0) + (card.startGauge ?? 0),
       revived: false, master: null, deathCast: false, continuingTurn: false, titanTriggered: false, titanShield: 0, fx: [], hitsTaken: 0,
-      clones: 0, clonesUsed: false, kitBackup: null, palms: 0, bookNext: 0, onceUsed: false, absorbed: false, out: false,
+      clones: 0, clonesUsed: false, kitBackup: null, palms: 0, bookNext: 0, onceUsed: false, almightyUsed: false, absorbed: false, out: false,
+      quirks: opts.spells && !card.noSpell ? QUIRKS[card.characterId] ?? [] : [],
+      quirkIn: (opts.spells && !card.noSpell ? QUIRKS[card.characterId] ?? [] : []).map(() => SPELL_FIRST),
+      faJin: 0, dangerIn: 0,
     };
   });
 }
@@ -516,6 +542,9 @@ const MAGIC_IMMUNE = new Set([162722]);
 const YUUTA = 129571, CHROLLO = 58;
 /** Copie hors tour : puissance gardée par copieur (Madara seulement sous Susanoo) */
 const COPY_SCALE: Record<number, number> = { [YUUTA]: 0.8, 53901: 1, [CHROLLO]: 1 };
+/** Griffith après l'Éclipse : part des dégâts de ses sorts rendue en PV */
+const GOD_HAND_DRAIN = 0.5;
+const YHWACH = 68537;
 const MADARA = 53901, NETERO = 14489, ANTI_SPIRAL = 5115, MERUEM = 23277, SAITAMA = 73935, GRIFFITH = 424;
 const PALMS = [{ mult: 1, name: "Première paume" }, { mult: 1.25, name: "Troisième paume" }, { mult: 1.5, name: "99ᵉ paume" }, { mult: 2, name: "Paume zéro" }];
 const SUSANOO_IMMUNE = new Set<FxKey>(["stun", "sleep", "fear", "seal"]);
@@ -525,6 +554,34 @@ const SUSANOO_KIT = {
   tertiary: { name: "Kyūbi", target: null, damageKind: "magic", final: true, effects: [{ k: "damage", mult: 3.3, zone: true }, { k: "poison", pct: 0.06, turns: 2, to: "foes", burn: true }] } as CharacterSpell,
 };
 const isAnti = (u: Unit) => u.card.characterId === ANTI_SPIRAL;
+/** Lot 4 (2026-11-17) */
+const DAZAI = 89198, ASKELADD = 13020;
+/** Dazai : dégâts reçus des sorts magiques réduits */
+const DAZAI_MAGIC_GUARD = 0.3;
+/** Askeladd en tête d'équipe : saignements de son équipe doublés */
+const askeladdLeads = (st: BattleState, source: UnitId | undefined) => {
+  if (!source) return false;
+  const lead = st.teams[source[0] as Side][0];
+  return lead?.card.characterId === ASKELADD && lead.hp > 0 && !!st.opts.spells && !lead.card.noUltimate;
+};
+/** Death Note (Light) : un ennemi marqué qui passe sous le seuil est exécuté (boss exclus) */
+function deathNoteCheck(st: BattleState, t: Unit): boolean {
+  const note = t.fx.find((f) => f.key === "deathNote");
+  if (!note || t.hp <= 0 || t.card.boss || t.hp >= t.maxHp * note.amount) return false;
+  const left = t.hp;
+  t.hp = 0;
+  t.shield = 0;
+  t.titanShield = 0;
+  st.log.push({ kind: "damage", source: note.source ?? t.id, target: t.id, amount: left, absorbed: 0, crit: true, affinity: null, exposedBonus: false, hp: 0, shield: 0 });
+  st.log.push({ kind: "ko", target: t.id });
+  return true;
+}
+/** Après le retrait d'un cumul de poison, l'affichage garde l'effet tant qu'il en reste un */
+function logPoisonLeft(st: BattleState, u: Unit) {
+  const left = u.fx.filter((f) => f.key === "poison");
+  if (!left.length) { st.log.push({ kind: "status", target: u.id, status: "poison", on: false }); return; }
+  st.log.push({ kind: "status", target: u.id, status: "poison", on: true, amount: left.reduce((n, f) => n + f.amount, 0), turns: Math.max(...left.map((f) => f.turns)), source: left[left.length - 1].source });
+}
 
 /** Passifs de personnage affichés dans les fiches (équipe, combat). */
 export const CHARACTER_PASSIVES: Record<number, { name: string; text: string }> = {
@@ -533,6 +590,9 @@ export const CHARACTER_PASSIVES: Record<number, { name: string; text: string }> 
   126824: { name: "Corps d'apothicaire", text: "Immunisée contre les dégâts sur la durée : poison, brûlure et saignement." },
   127691: { name: "Infini", text: "Intouchable jusqu'à la fin de son premier tour : aucun ennemi ne peut le viser ni le toucher." },
   1086: { name: "Kyoka Suigetsu", text: "Une attaque ennemie sur deux visant Aizen frappe à la place un allié de l'attaquant, au hasard." },
+  89198: { name: "No Longer Human", text: "Subit 30 % de dégâts en moins de tout lanceur d'un sort magique." },
+  13020: { name: "Chef des Wolfs", text: "En tête d'équipe, les dégâts de saignement de son équipe sont doublés." },
+  [DEKU]: { name: "One For All", text: `Six alters à la place du secondaire, du tertiaire et de l'ultime, chacun ${QUIRK_COOLDOWN} tours de recharge. Danger sense : face à un coup fatal, son esquive monte à ${DANGER_DODGE * 100} % (${DANGER_COOLDOWN} tours entre deux déclenchements).` },
   162722: { name: "Lance inversée du ciel", text: "Annule les dégâts des sorts magiques et leurs dégâts sur la durée. Les attaques de base et les sorts physiques le touchent normalement." },
   53901: { name: "Cellules d'Hashirama", text: "Soin de 8 % des PV max à chacune de ses actions. Le premier Rinnegan invoque deux clones (un coup ciblé sur Madara touche un clone 2 fois sur 3) ; les suivants lancent la Pression gravitationnelle." },
   14489: { name: "Cent mille paumes", text: "Les paumes montent en puissance à chaque lancer : 100 %, 125 %, 150 %, puis Paume zéro à 200 % et retour au début. Recharge de 2 actions." },
@@ -729,15 +789,20 @@ function gaugeActor(st: BattleState): Unit | null {
 }
 
 /** Décision en attente, telle que l'interface l'affiche (lot 3) */
-export interface DecisionView { unit: UnitId; kind: "copy" | "steal"; spell: string; source: UnitId; choices: string[]; pages: (string | null)[] }
+export interface DecisionView { unit: UnitId; kind: "copy" | "steal" | "absorb"; spell: string; source: UnitId; choices: string[]; pages: (string | null)[]; offer?: { choice: string; slot: KitSlot; name: string }[] }
 export function decisionOf(st: BattleState): DecisionView | null {
   const p = st.pending?.[0];
   if (!p || st.result) return null;
   const u = unit(st, p.unit);
-  return { unit: p.unit, kind: p.kind, spell: p.spell.name, source: p.source, choices: pendingChoices(u, p), pages: p.kind === "steal" ? [u.spell?.name ?? null, u.tertiary?.name ?? null] : [u.spell?.name ?? null] };
+  return {
+    unit: p.unit, kind: p.kind, spell: p.spell.name, source: p.source, choices: pendingChoices(u, p), pages: p.kind === "steal" ? [u.spell?.name ?? null, u.tertiary?.name ?? null] : [u.spell?.name ?? null],
+    ...(p.offer ? { offer: p.offer.map((o) => ({ choice: `take:${o.slot}`, slot: o.slot, name: o.spell.name })) } : {}),
+  };
 }
 /** Réponses possibles : apprendre ou ignorer ; livre de Chrollo plein : remplacer une page */
 function pendingChoices(u: Unit, p: PendingChoice): string[] {
+  // Yhwach : une des compétences de l'allié sacrifié (obligatoire)
+  if (p.kind === "absorb") return (p.offer ?? []).map((o) => `take:${o.slot}`);
   if (p.kind === "steal" && u.spell && u.tertiary) return ["page:0", "page:1", "ignore"];
   return ["learn", "ignore"];
 }
@@ -753,6 +818,16 @@ function resolveDecision(st: BattleState, choice: string) {
   const p = st.pending!.shift()!;
   const u = unit(st, p.unit);
   if (choice === "ignore") return;
+  if (p.kind === "absorb") {
+    const o = p.offer!.find((x) => `take:${x.slot}` === choice)!;
+    // Ultime pris : il remplace l'ultime (jauge conservée) ; secondaire ou tertiaire : il devient son tertiaire, prêt aussitôt
+    const spell: CharacterSpell = { ...o.spell, final: true };
+    const slot: KitSlot = o.slot === "ultimate" ? "ultimate" : "tertiary";
+    if (slot === "ultimate") u.ultimate = spell;
+    else { u.tertiary = spell; u.tIn = SPELL_FIRST; }
+    st.log.push({ kind: "kit", target: u.id, slot, spell, source: p.source });
+    return;
+  }
   const spell = learnedCopy(u, p.spell);
   const slot: "special" | "tertiary" = p.kind === "copy" ? "special" : choice === "page:1" || (choice === "learn" && u.spell) ? "tertiary" : "special";
   if (slot === "special") u.spell = spell;
@@ -764,9 +839,9 @@ function resolveDecision(st: BattleState, choice: string) {
 /** Désarmé (Gilgamesh) : un porteur d'épée sans sort sans dégâts prêt passe son tour */
 function disarmedStuck(st: BattleState, u: Unit): boolean {
   if (!hasFx(u, "disarm")) return false;
-  return !(["special", "tertiary", "ultimate"] as const).some((slot) => {
+  return !slotsOf(u).some((slot) => {
     const spell = spellFor(st, u, slot);
-    const ready = slot === "special" ? cooldownReady(u, u.pIn) : slot === "tertiary" ? cooldownReady(u, u.tIn) : u.ultimateGauge >= BATTLE.ultimateGaugeMax;
+    const ready = slotReady(u, slot, spell);
     return spell && ready && !spell.effects.some((e) => e.k === "damage") && !hasFx(u, "silence");
   });
 }
@@ -775,6 +850,8 @@ function advanceCooldowns(u: Unit) {
   if (u.spellIn > 0) u.spellIn--;
   if (u.pIn > 0) u.pIn--;
   if (u.tIn > 0) u.tIn--;
+  u.quirkIn = u.quirkIn.map((n) => Math.max(0, n - 1));
+  if (u.dangerIn > 0) u.dangerIn--;
 }
 
 function clearBleed(st: BattleState, u: Unit) {
@@ -808,11 +885,14 @@ function finishUnitTurn(st: BattleState, u: Unit) {
       continue;
     }
     if (u.hp > 0 && (effect.key === "poison" || effect.key === "burn" || effect.key === "bleed" || effect.key === "gash")) {
-      const amount = Math.min(u.hp, (effect.key === "bleed" ? Math.ceil(u.hp * effect.amount) : u.maxHp * effect.amount) * (1 - fxKeySum(u, "titan")));
+      // Maomao : poison renforcé ; Askeladd en tête : saignements de son équipe doublés
+      const boost = effect.key === "poison" ? 1 + fxKeySum(u, "toxic") : effect.key === "bleed" && askeladdLeads(st, effect.source) ? 2 : 1;
+      const amount = Math.min(u.hp, (effect.key === "bleed" ? Math.ceil(u.hp * effect.amount) : u.maxHp * effect.amount) * boost * (1 - fxKeySum(u, "titan")));
       u.hp -= amount;
       st.log.push({ kind: "poison", target: u.id, amount, hp: u.hp, ...(effect.source ? { source: effect.source } : {}), ...(effect.key === "burn" ? { burn: true } : {}), ...(effect.key === "bleed" ? { bleed: true } : {}) });
       triggerTitan(st, u, false);
-      if (u.hp <= 0) st.log.push({ kind: "ko", target: u.id });
+      if (u.hp <= 0 && !almightySave(st, u)) st.log.push({ kind: "ko", target: u.id });
+      deathNoteCheck(st, u);
     }
     if (u.hp > 0 && effect.key === "regen" && !hasFx(u, "gash")) {
       if (effect.amount > 0) clearBleed(st, u);
@@ -842,12 +922,13 @@ function finishUnitTurn(st: BattleState, u: Unit) {
         if (lost > 0) st.log.push({ kind: "shield", source: u.id, target: u.id, amount: -lost, shield: u.shield });
       }
       u.fx = u.fx.filter((fx) => fx !== effect);
-      st.log.push({ kind: "status", target: u.id, status: effect.key, on: false });
+      if (effect.key === "poison") logPoisonLeft(st, u);
+      else st.log.push({ kind: "status", target: u.id, status: effect.key, on: false });
     }
   }
   // Tours restants (après décompte), pour le panneau des effets
   const turns: Partial<Record<Status, number>> = {};
-  for (const f of u.fx) if (f.key !== "ignoreDef" && f.key !== "bleed") turns[f.key] = f.turns + (f.fresh ? 1 : 0);
+  for (const f of u.fx) if (f.key !== "ignoreDef" && f.key !== "bleed") turns[f.key] = Math.max(turns[f.key] ?? 0, f.turns + (f.fresh ? 1 : 0));
   if (u.weaken > 0) turns.weaken = u.weaken;
   if (u.elan > 0) turns.elan = u.elan;
   if (Object.keys(turns).length) st.log.push({ kind: "fxTurns", target: u.id, turns });
@@ -969,6 +1050,40 @@ function processDeaths(st: BattleState) {
 }
 
 /** Carte qui doit agir maintenant, ou null si le combat est fini. Saute les cartes à 0 PV ou étourdies et ouvre les tours. */
+/** Yhwach retire le pouvoir d'un allié béni : l'allié meurt, et Yhwach choisit une de ses compétences (sans consommer son tour) */
+function withdrawPower(st: BattleState, u: Unit, ally: Unit) {
+  ally.hp = 0;
+  ally.shield = 0;
+  ally.titanShield = 0;
+  st.log.push({ kind: "status", target: ally.id, status: "blessed", on: false });
+  st.log.push({ kind: "ko", target: ally.id });
+  const offer = (["special", "tertiary", "ultimate"] as const).flatMap((slot) => {
+    const spell = slot === "special" ? ally.spell : slot === "tertiary" ? ally.tertiary : ally.ultimate;
+    return spell ? [{ slot, spell }] : [];
+  });
+  if (offer.length) (st.pending ??= []).push({ unit: u.id, kind: "absorb", spell: offer[0].spell, source: ally.id, offer });
+}
+
+/** The Almighty (Yhwach) : une fois par combat, un coup fatal le laisse à 1 PV et il joue aussitôt. Renvoie true s'il est sauvé. */
+function almightySave(st: BattleState, t: Unit): boolean {
+  if (t.hp > 0 || t.card.characterId !== YHWACH || t.almightyUsed || t.out) return false;
+  t.almightyUsed = true;
+  t.hp = 1;
+  st.log.push({ kind: "heal", source: t.id, target: t.id, amount: 1, hp: 1 });
+  if (st.opts.gauge) t.gauge = Math.max(t.gauge, GAUGE_THRESHOLD);
+  return true;
+}
+
+/** Susanoo dissipé : rend le kit d'origine avant le choix de l'action, sinon l'IA choisit un sort du kit Susanoo disparu (Meruem qui a dévoré Madara n'avait pas de sort d'origine : plantage) */
+function restoreKit(st: BattleState, u: Unit) {
+  if (!u.kitBackup || hasFx(u, "susanoo")) return;
+  u.spell = u.kitBackup.spell;
+  u.tertiary = u.kitBackup.tertiary;
+  u.kitBackup = null;
+  st.log.push({ kind: "kit", target: u.id, slot: "special", spell: u.spell });
+  st.log.push({ kind: "kit", target: u.id, slot: "tertiary", spell: u.tertiary });
+}
+
 export function currentActor(st: BattleState): UnitView | null {
   while (st.pending?.length && !st.result) {
     const p = unit(st, st.pending[0].unit);
@@ -977,6 +1092,7 @@ export function currentActor(st: BattleState): UnitView | null {
   }
   if (st.opts.gauge) {
     const u = gaugeActor(st);
+    if (u) restoreKit(st, u);
     return u ? view(u) : null;
   }
   while (!st.result) {
@@ -996,7 +1112,7 @@ export function currentActor(st: BattleState): UnitView | null {
     }
     const u = st.teams[st.order[st.slot % 2]][Math.floor(st.slot / 2)];
     if (u && u.hp > 0 && !u.out) {
-      if (!hasFx(u, "stun") && !hasFx(u, "sleep") && !cutOffByDuel(st, u) && !disarmedStuck(st, u)) return view(u);
+      if (!hasFx(u, "stun") && !hasFx(u, "sleep") && !cutOffByDuel(st, u) && !disarmedStuck(st, u)) { restoreKit(st, u); return view(u); }
       st.log.push({ kind: "skip", actor: u.id, reason: "stun" });
       advanceCooldowns(u);
       finishUnitTurn(st, u);
@@ -1007,7 +1123,8 @@ export function currentActor(st: BattleState): UnitView | null {
 }
 
 /** Sort personnel associé à une action spéciale. */
-function spellFor(st: BattleState, u: Unit, slot: "special" | "tertiary" | "ultimate"): CharacterSpell | null {
+function spellFor(st: BattleState, u: Unit, slot: "special" | "tertiary" | "ultimate" | QuirkSpell): CharacterSpell | null {
+  if (isQuirk(slot)) return u.quirks[quirkIndex(slot)] ?? null;
   if (slot !== "ultimate") return slot === "special" ? u.spell : u.tertiary;
   return ultimateOf(st, u);
 }
@@ -1049,6 +1166,36 @@ function targetsForSpell(st: BattleState, u: Unit, spell: CharacterSpell): (Unit
 /** Les SSR et UR ont 4 emplacements personnalisés (base, secondaire, tertiaire, ultime) : ils n'ont pas de sort de type. */
 export const hasCharacterSlots = (rarity: string) => rarity === "SSR" || rarity === "UR";
 const cooldownReady = (actor: Unit, remaining: number) => remaining <= (actor.continuingTurn ? 0 : 1);
+type SpellSlot = "special" | "tertiary" | "ultimate" | QuirkSpell;
+/** Sorts de la carte : secondaire, tertiaire, ultime, puis les alters de Deku */
+const slotsOf = (u: Unit): SpellSlot[] => ["special", "tertiary", "ultimate", ...QUIRK_SPELLS.slice(0, u.quirks.length)];
+function slotReady(u: Unit, slot: SpellSlot, spell: CharacterSpell | null): boolean {
+  if (isQuirk(slot)) return cooldownReady(u, u.quirkIn[quirkIndex(slot)] ?? Infinity);
+  if (slot === "special") return cooldownReady(u, u.pIn);
+  if (slot === "tertiary") return cooldownReady(u, u.tIn);
+  return u.ultimateGauge >= BATTLE.ultimateGaugeMax && !(spell?.oncePerCombat && u.onceUsed);
+}
+
+/**
+ * Attente avant chaque sort, pour l'affichage (le compteur avance une fois par tour, même après un buff instantané).
+ * Deku : `id:quirkN` par alter, `id:faJin` charge de Fa jin (en %), `id:danger` recharge de Danger sense.
+ */
+export function spellWaits(st: BattleState): Record<string, number> {
+  return Object.fromEntries((["A", "B"] as const).flatMap((side) => st.teams[side].flatMap((u) => {
+    const left = (n: number) => Math.max(0, n - (u.continuingTurn ? 0 : 1));
+    return [
+      [u.id, left(u.spellIn)],
+      [`${u.id}:special`, left(u.pIn)],
+      [`${u.id}:tertiary`, left(u.tIn)],
+      [`${u.id}:ultimate`, Math.max(0, BATTLE.ultimateGaugeMax - u.ultimateGauge)],
+      ...(u.quirks.length ? [...u.quirkIn.map((n, i) => [`${u.id}:quirk${i}`, left(n)]), [`${u.id}:faJin`, Math.round(u.faJin * 100)], [`${u.id}:danger`, u.dangerIn]] : []),
+    ];
+  })));
+}
+
+/** Nom d'action reçu du client (les alters de Deku compris) */
+export const isSpell = (x: unknown): x is Spell =>
+  x === "base" || x === "affinity" || x === "special" || x === "tertiary" || x === "ultimate" || x === "decide" || x === "withdraw" || (typeof x === "string" && (QUIRK_SPELLS as string[]).includes(x));
 
 /** Ce que la carte courante peut faire : attaque de base, sorts prêts et ultime chargé. */
 export function legalActions(st: BattleState): { spell: Spell; targets: (UnitId | null)[]; choices?: string[] }[] {
@@ -1057,24 +1204,39 @@ export function legalActions(st: BattleState): { spell: Spell; targets: (UnitId 
   const u = unit(st, id);
   const p = st.pending?.[0];
   if (p) return [{ spell: "decide", targets: [null], choices: pendingChoices(u, p) }];
+  const list: { spell: Spell; targets: (UnitId | null)[]; choices?: string[] }[] = turnActions(st, u);
+  if (u.card.characterId === YHWACH) {
+    // Auswählen : il choisit les alliés à bénir (au moins un) ; Retirer le pouvoir : à tout moment de son tour, même sous silence
+    const mates = alive(st, u.side).filter((x) => x !== u);
+    const aus = list.find((a) => a.spell === "special" && spellFor(st, u, "special")?.effects.some((e) => e.k === "auswahlen"));
+    if (aus) aus.choices = mates.map((x) => x.id);
+    const blessed = mates.filter((x) => hasFx(x, "blessed")).map((x) => x.id);
+    if (blessed.length) list.push({ spell: "withdraw", targets: blessed });
+    if (!mates.length) return list.filter((a) => a !== aus);
+  }
+  return list;
+}
+
+function turnActions(st: BattleState, u: Unit): { spell: Spell; targets: (UnitId | null)[]; choices?: string[] }[] {
   const foes = foesFor(st, u).map((f) => f.id);
   const list: { spell: Spell; targets: (UnitId | null)[] }[] = [{ spell: "base", targets: foes }];
-  if (hasFx(u, "silence")) return list;
+  // Duel d'Askeladd : l'ennemi provoqué n'a que son attaque de base
+  if (hasFx(u, "silence") || isBound(u)) return list;
   if (cooldownReady(u, u.spellIn) && !hasCharacterSlots(u.card.rarity)) {
     const t = u.card.type;
     const targets = t === "AVENTURE" ? [null] : t === "COEUR" ? alive(st, u.side).map((x) => x.id) : foes;
     list.push({ spell: "affinity", targets });
   }
-  for (const slot of ["special", "tertiary", "ultimate"] as const) {
+  for (const slot of slotsOf(u)) {
     const spell = spellFor(st, u, slot);
-    const ready = slot === "special" ? cooldownReady(u, u.pIn) : slot === "tertiary" ? cooldownReady(u, u.tIn) : u.ultimateGauge >= BATTLE.ultimateGaugeMax && !(spell?.oncePerCombat && u.onceUsed);
+    const ready = slotReady(u, slot, spell);
     if (!spell || !ready) continue;
     const targets = targetsForSpell(st, u, spell);
     if (targets.length) list.push({ spell: slot, targets });
   }
   // Désarmé : ni attaque de base ni sort qui frappe
   if (hasFx(u, "disarm")) {
-    const unarmed = list.filter((a) => a.spell !== "base" && a.spell !== "affinity" && !spellFor(st, u, a.spell as "special" | "tertiary" | "ultimate")?.effects.some((e) => e.k === "damage"));
+    const unarmed = list.filter((a) => a.spell !== "base" && a.spell !== "affinity" && !spellFor(st, u, a.spell as SpellSlot)?.effects.some((e) => e.k === "damage"));
     if (unarmed.length) return unarmed;
   }
   // Saitama n'a que son coup de poing : pas d'attaque de base (elle ne reste qu'en dernier recours, sous silence)
@@ -1082,32 +1244,54 @@ export function legalActions(st: BattleState): { spell: Spell; targets: (UnitId 
   return list;
 }
 
+const isBound = (u: Unit) => u.fx.some((f) => f.key === "duel" && f.bound);
+
 /** Mode auto : lance un sort personnel prêt si sa cible et son effet sont utiles. */
-function autoSpecial(st: BattleState, u: Unit, slot: "special" | "tertiary" | "ultimate"): Action | null {
+function autoSpecial(st: BattleState, u: Unit, slot: SpellSlot): Action | null {
   const spell = spellFor(st, u, slot);
-  const ready = slot === "special" ? cooldownReady(u, u.pIn) : slot === "tertiary" ? cooldownReady(u, u.tIn) : u.ultimateGauge >= BATTLE.ultimateGaugeMax && !(spell?.oncePerCombat && u.onceUsed);
+  const ready = slotReady(u, slot, spell);
   if (!spell || !ready) return null;
   const targets = targetsForSpell(st, u, spell);
   if (!targets.length) return null;
   const allies = alive(st, u.side), foes = foesFor(st, u);
+  // Auswählen : il faut au moins un allié à bénir (sinon le sort n'est pas permis)
+  if (spell.effects.some((e) => e.k === "auswahlen") && allies.length < 2) return null;
   const fx = spell.effects;
   const only = (k: Effect["k"]) => fx.every((e) => e.k === k);
+  // Étourdissement ciblé (Fouet noir) : l'ennemi le plus fort qui n'est ni boss ni immunisé
+  if (only("stun") && spell.target === "foe") {
+    const open = foes.filter((f) => targets.includes(f.id) && !f.card.boss && !hasFx(f, "immune"));
+    return open.length ? { spell: slot, target: open.reduce((m, x) => (x.atk > m.atk ? x : m)).id } : null;
+  }
   if (only("stun") && !fx.some((effect) => effect.k === "stun" && strongestFoes(st, u, effect.count).some((foe) => !foe.card.boss && !hasFx(foe, "immune")))) return null;
   if (spell.target === "deadAlly") return { spell: slot, target: targets[0] };
-  if (fx.some((e) => e.k === "heal" || e.k === "purge") && fx.every((e) => e.k === "heal" || e.k === "purge")) {
+  if (fx.some((e) => e.k === "heal" || e.k === "purge" || e.k === "cleanse") && fx.every((e) => e.k === "heal" || e.k === "purge" || e.k === "cleanse")) {
     const hurt = allies.some((x) => x.hp < x.maxHp * BATTLE.healBelow);
-    const dirty = fx.some((e) => e.k === "purge") && allies.some((x) => x.fx.some((f) => MALUS.has(f.key)) || x.exposed || x.weaken > 0);
+    const dirty = fx.some((e) => e.k === "purge" || e.k === "cleanse") && allies.some((x) => x.fx.some((f) => MALUS.has(f.key)) || x.exposed || x.weaken > 0);
     if (!hurt && !dirty) return null;
   }
   if (only("shield") && allies.every((x) => x.shield > x.maxHp * 0.05)) return null;
+  // Explosion des poisons : seulement si un ennemi est empoisonné ; Contact : seulement sur un ennemi qui a des buffs
+  if (only("detonate") && !foes.some((f) => hasFx(f, "poison"))) return null;
+  if (only("dispel")) {
+    const buffed = foes.filter((f) => targets.includes(f.id) && f.fx.some((x) => BUFFS.has(x.key) && x.turns < 999));
+    return buffed.length ? { spell: slot, target: buffed.reduce((m, x) => (x.atk > m.atk ? x : m)).id } : null;
+  }
   if (spell.target === "ally") return { spell: slot, target: mostHurt(allies).id };
   if (spell.target === "foe") {
-    const control = fx.some((e) => e.k === "silence" || e.k === "seal" || e.k === "steal" || e.k === "puppet" || e.k === "oneShot");
+    const control = fx.some((e) => e.k === "silence" || e.k === "seal" || e.k === "steal" || e.k === "puppet" || e.k === "oneShot" || e.k === "control" || (e.k === "duel" && !!e.lock));
     const pool = foes.filter((f) => targets.includes(f.id));
     const pick = control ? pool.reduce((m, x) => (x.atk > m.atk ? x : m)) : weakest(pool);
     return { spell: slot, target: pick.id };
   }
   return { spell: slot, target: null };
+}
+
+/** Deku en Auto : Fa jin dès qu'il est prêt, puis Fouet noir, Embrayage, Écran de fumée s'il est blessé, Voltige si au moins deux alters attendent */
+function autoQuirk(st: BattleState, u: Unit): Action | null {
+  const pick = (i: number, ok = true) => (ok ? autoSpecial(st, u, QUIRK_SPELLS[i]) : null);
+  const waiting = u.quirkIn.filter((n, i) => i !== 4 && !cooldownReady(u, n)).length;
+  return pick(1) ?? pick(2) ?? pick(0) ?? pick(3, u.hp < u.maxHp * 0.5) ?? pick(4, waiting >= 2);
 }
 
 /** Stratégie automatique (mode auto et PvM en arrière-plan) : vise l'ennemi qui a le moins de PV. */
@@ -1129,7 +1313,11 @@ export function autoAction(st: BattleState): Action {
     if (allowed) return { spell: allowed.spell, target: allowed.targets[0] ?? null };
   }
   // Concentration (Gon) : l'attaque chargée part au tour suivant
-  if (hasFx(u, "silence") || hasFx(u, "seal") || hasFx(u, "charged")) return base;
+  if (hasFx(u, "silence") || hasFx(u, "seal") || hasFx(u, "charged") || isBound(u)) return base;
+  if (u.quirks.length) {
+    const quirk = autoQuirk(st, u);
+    if (quirk) return quirk;
+  }
   const ultimate = autoSpecial(st, u, "ultimate");
   if (ultimate) return ultimate;
   const special = autoSpecial(st, u, "special");
@@ -1162,6 +1350,15 @@ export function applyAction(st: BattleState, action: Action) {
     resolveDecision(st, action.choice);
     return;
   }
+  if (action.spell === "withdraw") {
+    withdrawPower(st, unit(st, id), unit(st, action.target!));
+    return;
+  }
+  // Auswählen : les alliés choisis doivent être valides, distincts et au moins un
+  if (allowed.choices && action.choice !== undefined) {
+    const picked = action.choice.split(",");
+    if (!picked.length || new Set(picked).size !== picked.length || picked.some((x) => !allowed.choices!.includes(x))) throw new Error("Action impossible");
+  }
   resolveAction(st, unit(st, id), action, false);
 }
 
@@ -1193,13 +1390,7 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
     return;
   }
   if (!reaction && !u.continuingTurn) advanceCooldowns(u);
-  if (u.kitBackup && !hasFx(u, "susanoo")) {
-    u.spell = u.kitBackup.spell;
-    u.tertiary = u.kitBackup.tertiary;
-    u.kitBackup = null;
-    log.push({ kind: "kit", target: u.id, slot: "special", spell: u.spell });
-    log.push({ kind: "kit", target: u.id, slot: "tertiary", spell: u.tertiary });
-  }
+  restoreKit(st, u);
 
   // Un bonus ignore-DEF reste applicable à tous les coups d'une même action (par exemple une zone).
   const pendingIgnoreFx = u.fx.find((f) => f.key === "ignoreDef");
@@ -1233,6 +1424,11 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
       log.push({ kind: "resist", target: t.id });
       return 0;
     }
+    // Immunité magique (ultime de Dazai)
+    if (t.side !== u.side && magicalAction && hasFx(t, "antiMagic")) {
+      log.push({ kind: "resist", target: t.id });
+      return 0;
+    }
     // Kyoka Suigetsu (Aizen) : une fois sur deux, l'attaquant frappe un de ses alliés
     if (!redirected && t.side !== u.side && ILLUSION.has(t.card.characterId) && rng() < 0.5) {
       const decoys = alive(st, u.side).filter((x) => x !== u && !isAnti(x));
@@ -1256,7 +1452,8 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
       consumedIgnoreFx = true;
       dropFx(u, pendingIgnoreFx);
     }
-    ignoreDef = Math.min(0.95, ignoreDef + pendingIgnoreDef + (u.card.artifactStats?.ignoreDef ?? 0) + fxKeySum(u, "auraPierce"));
+    // Main de Dieu (Griffith après l'Éclipse) : ignore toute la DEF, au-delà du plafond de 95 %
+    ignoreDef = hasFx(u, "godHand") ? 1 : Math.min(0.95, ignoreDef + pendingIgnoreDef + (u.card.artifactStats?.ignoreDef ?? 0) + fxKeySum(u, "auraPierce"));
     // Esquive : arme (sorts affiliés seulement) ou effet d'un sort ; un coup qui traverse ne s'esquive pas
     const dodge = pierce || u.card.artifactStats?.precision ? 0 : clamp((action.spell === "affinity" ? t.dodge : 0) + (t.card.artifactStats?.dodge ?? 0) + fxSum(t, "dodge"), 0, BATTLE.dodgeCap);
     if (dodge > 0 && rng() < dodge) {
@@ -1278,7 +1475,8 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
     let dmg = atk * aff * mult * defFactor;
     // Tueur de boss (Levi) : une part des PV max de la cible, plafonnée
     if (hpPct > 0) dmg += Math.min(t.maxHp * hpPct, atk * BATTLE.hpPctCap) * aff * defFactor;
-    const crit = critSure || rng() < clamp(BATTLE.critRate + (u.card.artifactStats?.crit ?? 0) + starCrit(u.card) + fxSum(u, "crit") + critBonus, 0, BATTLE.critCap);
+    // Plan de secours (Dazai) : plus de coup critique
+    const crit = !hasFx(u, "noCrit") && (critSure || rng() < clamp(BATTLE.critRate + (u.card.artifactStats?.crit ?? 0) + starCrit(u.card) + fxSum(u, "crit") + critBonus, 0, BATTLE.critCap));
     if (crit) dmg *= BATTLE.critDamage + (u.card.artifactStats?.critDamage ?? 0) + starCritDamage(u.card) + fxSum(u, "critDamage");
     dmg *= 1 + ((damageKind(u.card) === "magic" ? u.card.artifactStats?.magicDamage : u.card.artifactStats?.physDamage) ?? 0)
       + ((damageKind(u.card) === "magic" ? weaponOf(u.card)?.stats?.magicDamage : weaponOf(u.card)?.stats?.physDamage) ?? 0);
@@ -1293,12 +1491,26 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
     if (action.spell === "special" && opts.elements && !u.card.noElement && effectElement(u.card.characterId)) dmg *= 1 + (u.card.artifactStats?.elementalDamage ?? 0);
     if (magicalAction) dmg *= magicSkillMultiplier(u.card.artifactStats?.magicSkill ?? 0);
     dmg *= 1 + (rng() * 2 - 1) * BATTLE.variance;
-    dmg *= 1 + u.finalBonus;
+    // Auswählen (Yhwach) : +50 % de dégâts finaux pour les alliés bénis
+    dmg *= 1 + u.finalBonus + fxKeySum(u, "blessed");
     // Réduction des dégâts subis (sorts de tank), plafonnée
     dmg *= 1 + fxKeySum(t, "vulnerable");
+    // Marquer un nom (Light) : +25 % de plus à chaque coup reçu
+    const named = t.fx.find((f) => f.key === "named");
+    if (named) dmg *= 1 + named.amount * (named.stacks ?? 0);
+    // Passif de Dazai : −30 % de dégâts des sorts magiques
+    if (t.card.characterId === DAZAI && magicalAction && t.side !== u.side && opts.spells) dmg *= 1 - DAZAI_MAGIC_GUARD;
     const g = t.card.guard;
     const passiveGuard = g && (g.when === "above" ? t.hp > t.maxHp * g.at : t.hp <= t.maxHp * g.at) ? g.reduce : 0;
     dmg *= 1 - clamp(fxKeySum(t, "reduce") + fxKeySum(t, "titan") + (weaponOf(t.card)?.stats?.reduce ?? 0) + t.guard + passiveGuard, 0, BATTLE.reduceCap);
+    // Danger sense (Deku) : face à un coup fatal, l'esquive est portée à 50 % (le jet d'esquive normal a déjà échoué)
+    if (t.side !== u.side && t.quirks.length && t.dangerIn === 0 && dmg - (pierce ? 0 : Math.min(t.shield, dmg)) >= t.hp) {
+      t.dangerIn = DANGER_COOLDOWN;
+      if (rng() < Math.max(0, (DANGER_DODGE - dodge) / (1 - dodge))) {
+        log.push({ kind: "dodge", source: u.id, target: t.id });
+        return 0;
+      }
+    }
     const absorbed = pierce ? 0 : Math.min(t.shield, dmg);
     t.shield -= absorbed;
     t.titanShield = Math.max(0, t.titanShield - absorbed);
@@ -1307,7 +1519,7 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
       kind: "damage", source: u.id, target: t.id, amount: dmg, absorbed, crit,
       affinity: aff > 1 ? "strong" : aff < 1 ? "weak" : null, exposedBonus, hp: t.hp, shield: t.shield,
     });
-    if (dmg > 0) { landedHit = true; struck.add(t); t.hitsTaken++; }
+    if (dmg > 0) { landedHit = true; struck.add(t); t.hitsTaken++; if (named) named.stacks = (named.stacks ?? 0) + 1; }
     // Un coup réveille l'endormi
     if (dmg > 0) {
       const sleep = t.fx.find((f) => f.key === "sleep");
@@ -1325,7 +1537,8 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
     const wt = weaponOf(t.card)?.passive;
     if (dmg > 0 && wt?.kind === "guardStack" && action.spell === "base") t.guard = Math.min(wt.max, t.guard + wt.step);
     triggerTitan(st, t, t === u);
-    if (t.hp === 0) log.push({ kind: "ko", target: t.id });
+    if (t.hp === 0 && !almightySave(st, t)) log.push({ kind: "ko", target: t.id });
+    else if (deathNoteCheck(st, t)) { /* exécuté par le Death Note */ }
     else if (t.side !== u.side) {
       if (hasFx(t, "counter")) shadows.add(t);
       // Soif de sang (Denji) : soigné d'une part des dégâts reçus
@@ -1370,11 +1583,24 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
       log.push({ kind: "resist", target: t.id });
       return;
     }
-    if (MALUS.has(key) && (hasFx(t, "immune") || ((key === "silence" || key === "stun" || key === "seal" || key === "sleep") && t.card.boss))) {
+    if (MALUS.has(key) && (hasFx(t, "immune") || ((key === "silence" || key === "stun" || key === "seal" || key === "sleep") && t.card.boss)
+      // Immunité magique (Dazai) : aucun malus d'une capacité magique ennemie
+      || (magicalAction && t.side !== u.side && hasFx(t, "antiMagic")))) {
       log.push({ kind: "resist", target: t.id });
       return;
     }
-    const old = t.fx.find((f) => f.key === key);
+    // Lot 4 : le poison se cumule (chaque pose est un cumul), dans la limite de 10 malus par carte
+    const old = key === "poison" ? undefined : t.fx.find((f) => f.key === key);
+    if (!old && MALUS.has(key) && t.fx.filter((f) => MALUS.has(f.key)).length >= MALUS_CAP) {
+      log.push({ kind: "resist", target: t.id });
+      return;
+    }
+    if (key === "poison") {
+      t.fx.push({ key, amount, turns, fresh: t === u, source: u.id });
+      const stacks = t.fx.filter((f) => f.key === "poison");
+      log.push({ kind: "status", target: t.id, status: key, on: true, amount: stacks.reduce((n, f) => n + f.amount, 0), turns: Math.max(...stacks.map((f) => f.turns)), source: u.id });
+      return;
+    }
     if (old) {
       if (key === "stun" || key === "sleep") old.turns = Math.max(old.turns, turns);
       else if (Math.abs(amount) >= Math.abs(old.amount)) Object.assign(old, { amount, turns, fresh: t === u, source: u.id });
@@ -1463,16 +1689,16 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
   const rinneganClones = action.spell === "special" && u.card.characterId === MADARA && !u.kitBackup && !u.clonesUsed;
   // Paumes de Netero : la puissance dépend du nombre de paumes déjà lancées
   const palm = action.spell === "special" && u.card.characterId === NETERO ? PALMS[u.palms % PALMS.length] : null;
-  const ownSpell = action.spell === "special" ? (rinneganClones ? { name: "Rinnegan : Clones", target: null, effects: [] } as CharacterSpell : u.spell) : action.spell === "tertiary" ? u.tertiary : action.spell === "ultimate" ? ultimateOf(st, u) : null;
+  const ownSpell = isQuirk(action.spell) ? u.quirks[quirkIndex(action.spell)] ?? null : action.spell === "special" ? (rinneganClones ? { name: "Rinnegan : Clones", target: null, effects: [] } as CharacterSpell : u.spell) : action.spell === "tertiary" ? u.tertiary : action.spell === "ultimate" ? ultimateOf(st, u) : null;
   const learnsCopies = u.card.characterId in COPY_SCALE;
   const resolvedSpell = ownSpell?.effects.some((e) => e.k === "copySpell")
     ? learnsCopies ? { ...ownSpell, effects: ownSpell.effects.filter((e) => e.k !== "copySpell") } : copiedSpell(st, u, ownSpell)
     : ownSpell;
   // Figer la nature avant de mémoriser un modèle : une copie conserve le type du sort source.
-  const activeSpell: CharacterSpell | null = resolvedSpell ? { ...resolvedSpell, damageKind: isMagicalSpell(u.card, action.spell, resolvedSpell) ? "magic" : "physical" } : null;
-  const magicalAction = isMagicalSpell(u.card, action.spell, activeSpell);
+  const activeSpell: CharacterSpell | null = resolvedSpell ? { ...resolvedSpell, damageKind: isMagicalSpell(u.card, isQuirk(action.spell) ? "special" : action.spell, resolvedSpell) ? "magic" : "physical" } : null;
+  const magicalAction = isMagicalSpell(u.card, isQuirk(action.spell) ? "special" : action.spell, activeSpell);
   if (action.spell === "ultimate" && activeSpell) st.lastUltimate = activeSpell;
-  if ((action.spell === "special" || action.spell === "tertiary") && activeSpell && !activeSpell.effects.some((e) => e.k === "copySpell" || e.k === "oneShot") && !rinneganClones) {
+  if ((action.spell === "special" || action.spell === "tertiary" || isQuirk(action.spell)) && activeSpell && !activeSpell.effects.some((e) => e.k === "copySpell" || e.k === "oneShot") && !rinneganClones) {
     st.lastSpells[u.side] = activeSpell;
     st.lastAnySpell = activeSpell;
   }
@@ -1498,9 +1724,11 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
     if (charged) dropFx(u, charged);
     const amount = charged
       ? hit(target!, charged.amount, 1, false, true)
-      : hit(target!, 1, basic?.rider.kind === "ignoreDef" && basic.rider.immediate ? basic.rider.pct : 0);
+      : hit(target!, basic?.mult ?? 1, basic?.rider.kind === "ignoreDef" && basic.rider.immediate ? basic.rider.pct : 0);
     // Main de Dieu (Griffith après l'Éclipse) : l'attaque de base touche aussi les autres ennemis
     if (hasFx(u, "godHand")) for (const f of reachableFoes(st, u)) if (f !== target) hit(f, 1);
+    // Fa jin (Deku) : chaque attaque de base ajoute de la charge
+    if (u.quirks.some((q) => q.effects.some((e) => e.k === "faJin"))) u.faJin = Math.min(FA_JIN_MAX, u.faJin + FA_JIN_STEP);
     if (amount > 0 && basic) {
       const applyRider = (rider: BasicRider) => {
         switch (rider.kind) {
@@ -1521,7 +1749,8 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
             break;
           }
           case "poison":
-            addFx(target!, "poison", rider.pct, 1);
+            // Maomao : 70 % de chance de poser un poison
+            if (rider.chance === undefined || rng() < rider.chance) addFx(target!, "poison", rider.pct, rider.turns ?? 1);
             break;
           case "drain":
             heal(u, amount * rider.pct);
@@ -1533,7 +1762,8 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
       };
       applyRider(basic.rider);
     }
-  } else if (action.spell === "special" || action.spell === "tertiary" || action.spell === "ultimate") {
+  } else if (action.spell === "special" || action.spell === "tertiary" || action.spell === "ultimate" || isQuirk(action.spell)) {
+    if (isQuirk(action.spell)) u.quirkIn[quirkIndex(action.spell)] = QUIRK_COOLDOWN;
     if (action.spell === "special") u.pIn = u.specialCd;
     if (action.spell === "tertiary") u.tIn = u.tertiaryCd;
     if (rinneganClones) {
@@ -1564,7 +1794,9 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
           }
           zoneStrike = false;
           lastDealt = total;
-          if (e.drain) heal(u, total * e.drain);
+          // Main de Dieu : ses sorts rendent 50 % des dégâts infligés
+          const drain = (e.drain ?? 0) + (hasFx(u, "godHand") ? GOD_HAND_DRAIN : 0);
+          if (drain) heal(u, total * drain);
           break;
         }
         case "mod":
@@ -1573,6 +1805,20 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
         case "intangible":
           addFx(u, "intangible", 0, e.turns);
           break;
+        case "faJin": {
+          const charge = u.faJin;
+          u.faJin = 0;
+          if (target && target.hp > 0) lastDealt = hit(target, e.mult * (1 + charge));
+          break;
+        }
+        case "smoke":
+          addFx(u, "smoke", 0, e.turns);
+          break;
+        case "quirkCut": {
+          const own = isQuirk(action.spell) ? quirkIndex(action.spell) : -1;
+          u.quirkIn = u.quirkIn.map((n, i) => (i === own ? n : Math.max(0, n - e.turns)));
+          break;
+        }
         case "charge":
           addFx(u, "charged", e.mult, 2);
           break;
@@ -1591,6 +1837,16 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
             log.push({ kind: "kit", target: u.id, slot: "tertiary", spell: u.tertiary });
           }
           break;
+        case "auswahlen": {
+          // Auswählen (Yhwach) : les alliés choisis (tous en Auto) gagnent des dégâts finaux et sont soignés une fois
+          const mates = alive(st, u.side).filter((x) => x !== u);
+          const picked = action.choice ? mates.filter((x) => action.choice!.split(",").includes(x.id)) : mates;
+          for (const t of picked) {
+            addFx(t, "blessed", e.bonus, e.turns);
+            heal(t, t.maxHp * e.heal);
+          }
+          break;
+        }
         case "kannon":
           addFx(u, "kannon", 0, e.turns);
           break;
@@ -1615,7 +1871,7 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
           target.shield -= absorbed;
           target.hp = Math.max(0, target.hp - (dealt - absorbed));
           log.push({ kind: "damage", source: u.id, target: target.id, amount: dealt, absorbed, crit: true, affinity: null, exposedBonus: false, hp: target.hp, shield: target.shield });
-          if (target.hp === 0) log.push({ kind: "ko", target: target.id });
+          if (target.hp === 0 && !almightySave(st, target)) log.push({ kind: "ko", target: target.id });
           landedHit = true;
           // Saitama sort du combat : il « dort » pour de bon, sans être K.O.
           u.out = true;
@@ -1630,7 +1886,7 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
           if (target) addFx(target, "puppet", 0, e.turns);
           break;
         case "vulnerable":
-          if (target) addFx(target, "vulnerable", e.pct, e.turns);
+          for (const t of e.to === "foes" ? reachableFoes(st, u) : target ? [target] : []) addFx(t, "vulnerable", e.pct, e.turns);
           break;
         case "bleed": {
           if (!target || target.hp <= 0 || target.side === u.side || hasFx(target, "immune")) break;
@@ -1682,7 +1938,7 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
           }
           break;
         case "heal":
-          for (const t of who(e.to)) heal(t, t.maxHp * e.pct);
+          for (const t of who(e.to)) heal(t, (e.fromCaster ? u : t).maxHp * e.pct);
           break;
         case "regen":
           for (const t of who(e.to)) addFx(t, "regen", e.pct, e.turns);
@@ -1710,9 +1966,108 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
           if (!target || target.hp <= 0) break;
           addFx(u, "duel", 0, e.turns);
           const duel = u.fx.find((f) => f.key === "duel");
-          if (duel) duel.foe = target.id;
+          if (duel) Object.assign(duel, { foe: target.id, ...(e.lock ? { lock: true } : {}) });
+          if (e.lock) {
+            // Duel d'Askeladd : l'ennemi ne peut atteindre que lui et n'a que son attaque de base
+            addFx(target, "duel", 0, e.turns);
+            const bound = target.fx.find((f) => f.key === "duel");
+            if (bound) Object.assign(bound, { foe: u.id, lock: true, bound: true });
+            if (e.pierce) addFx(u, "auraPierce", e.pierce, e.turns);
+          }
           break;
         }
+        case "poisonAmp":
+          for (const t of reachableFoes(st, u)) addFx(t, "toxic", e.pct, e.turns);
+          break;
+        case "cleanse": {
+          // Maomao : purge de l'équipe, soin de 15 % de ses PV max + 5 % par malus retiré
+          let removed = 0;
+          const team = alive(st, u.side);
+          for (const t of team) {
+            const bad = t.fx.filter((x) => MALUS.has(x.key));
+            removed += bad.length + (t.exposed ? 1 : 0) + (t.weaken > 0 ? 1 : 0);
+            for (const f of bad) dropFx(t, f);
+            if (t.exposed) setStatus(t, "exposed", 0);
+            if (t.weaken > 0) setStatus(t, "weaken", 0);
+          }
+          for (const t of team) heal(t, u.maxHp * (e.pct + e.per * removed));
+          break;
+        }
+        case "detonate":
+          // Maomao : chaque cumul de poison inflige aussitôt un tour de poison
+          for (const t of reachableFoes(st, u)) {
+            const stacks = t.fx.filter((f) => f.key === "poison");
+            if (!stacks.length || t.hp <= 0) continue;
+            const amount = Math.min(t.hp, stacks.reduce((n, f) => n + t.maxHp * f.amount, 0) * (1 + fxKeySum(t, "toxic")) * (1 - fxKeySum(t, "titan")));
+            t.hp -= amount;
+            log.push({ kind: "poison", source: u.id, target: t.id, amount, hp: t.hp });
+            landedHit = true;
+            triggerTitan(st, t, false);
+            if (t.hp <= 0 && !almightySave(st, t)) log.push({ kind: "ko", target: t.id });
+            else deathNoteCheck(st, t);
+          }
+          break;
+        case "antiMagic":
+          for (const t of alive(st, u.side)) addFx(t, "antiMagic", 0, e.turns);
+          break;
+        case "dispel":
+          if (target && target.hp > 0) for (const f of target.fx.filter((x) => BUFFS.has(x.key) && x.turns < 999)) dropFx(target, f);
+          break;
+        case "noCrit":
+          for (const t of reachableFoes(st, u)) addFx(t, "noCrit", 0, e.turns);
+          break;
+        case "extendBuffs":
+          // Violet : prolonge les buffs des alliés, bouclier de 15 % de ses PV max + 5 % par buff prolongé
+          for (const t of alive(st, u.side)) {
+            if (isAnti(t)) continue;
+            const buffs = t.fx.filter((f) => BUFFS.has(f.key) && f.turns < 999);
+            for (const f of buffs) {
+              f.turns += e.turns;
+              log.push({ kind: "status", target: t.id, status: f.key, on: true, amount: f.amount, turns: f.turns + (f.fresh ? 1 : 0), source: f.source, ...(f.stat ? { stat: f.stat } : {}) });
+            }
+            const add = u.maxHp * (e.pct + e.per * buffs.length);
+            t.shield += add;
+            log.push({ kind: "shield", source: u.id, target: t.id, amount: add, shield: t.shield });
+          }
+          break;
+        case "deathNote":
+          for (const t of reachableFoes(st, u)) {
+            if (t.card.boss) { log.push({ kind: "resist", target: t.id }); continue; }
+            addFx(t, "deathNote", e.at, e.turns);
+            deathNoteCheck(st, t);
+          }
+          break;
+        case "nameMark":
+          if (target && target.hp > 0) {
+            addFx(target, "named", e.pct, e.turns);
+            const mark = target.fx.find((f) => f.key === "named");
+            if (mark) mark.stacks = 0;
+          }
+          break;
+        case "control": {
+          // Light : la cible joue sa prochaine action pour notre camp ; sans sort prêt (ou boss, ou dernière de son camp), étourdie
+          if (!target || target.hp <= 0) break;
+          const ready = !hasFx(target, "silence") && ((target.spell && cooldownReady(target, target.pIn)) || (target.tertiary && cooldownReady(target, target.tIn)) || (target.ultimate && target.ultimateGauge >= BATTLE.ultimateGaugeMax));
+          const mates = alive(st, target.side).filter((x) => x !== target);
+          if (ready && !target.card.boss && mates.length && !hasFx(target, "immune") && !hasFx(target, "controlled")) {
+            target.side = u.side;
+            st.stolen++;
+            addFx(target, "controlled", 0, 1);
+          } else addFx(target, "stun", 0, 1);
+          break;
+        }
+        case "cdCut":
+          for (const t of alive(st, u.side)) {
+            if (t === u) continue;
+            t.spellIn = Math.max(0, t.spellIn - e.turns);
+            t.pIn = Math.max(0, t.pIn - e.turns);
+            t.tIn = Math.max(0, t.tIn - e.turns);
+            t.quirkIn = t.quirkIn.map((n) => Math.max(0, n - e.turns));
+          }
+          break;
+        case "turnGauge":
+          if (opts.gauge) for (const t of alive(st, u.side)) if (t !== u) t.gauge += GAUGE_THRESHOLD * e.pct;
+          break;
         case "devour": {
           const foes = alive(st, enemy(u.side));
           if (!foes.length) break;
@@ -1721,7 +2076,7 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
           break;
         }
         case "stun": {
-          const targets = strongestFoes(st, u, e.count);
+          const targets = e.to === "target" ? (target && target.hp > 0 && target.side !== u.side ? [target] : []) : strongestFoes(st, u, e.count);
           for (const foe of targets) addFx(foe, "stun", 0, e.turns);
           break;
         }
@@ -1745,6 +2100,7 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
             t.spellIn = Math.min(t.spellIn, SPELL_FIRST);
             t.pIn = Math.min(t.pIn, SPELL_FIRST);
             t.tIn = Math.min(t.tIn, SPELL_FIRST);
+            t.quirkIn = t.quirkIn.map((n) => Math.min(n, SPELL_FIRST));
           }
           break;
         case "seal":
@@ -1854,7 +2210,8 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
       affinity: aff > 1 ? "strong" : aff < 1 ? "weak" : null, exposedBonus: false, hp: u.hp, shield: u.shield, shadow: true,
     });
     triggerTitan(st, u, true);
-    if (u.hp === 0) log.push({ kind: "ko", target: u.id });
+    if (u.hp === 0 && !almightySave(st, u)) log.push({ kind: "ko", target: u.id });
+    else deathNoteCheck(st, u);
   }
   // Un sort actif (même sans dégât : buff, soin, debuff) charge la jauge comme une attaque qui touche
   if ((landedHit || activeSpell) && action.spell !== "ultimate" && u.ultimate && u.ultimateGauge < BATTLE.ultimateGaugeMax) {
@@ -1863,7 +2220,8 @@ function resolveAction(st: BattleState, u: Unit, rawAction: Action, reaction: bo
     log.push({ kind: "ultimateGauge", target: u.id, amount: u.ultimateGauge - old, current: u.ultimateGauge, max: BATTLE.ultimateGaugeMax });
   }
   if (reaction) return;
-  if (activeSpell && hasCharacterSlots(u.card.rarity) && (isSoloBuff(activeSpell) || activeSpell.replay)) {
+  // Rejouer (Kannon, buff solo) seulement s'il reste un ennemi atteignable : sinon plus aucune cible (ex. Frieren intouchable seule en face)
+  if (activeSpell && hasCharacterSlots(u.card.rarity) && (isSoloBuff(activeSpell) || activeSpell.replay) && reachableFoes(st, u).length > 0) {
     u.continuingTurn = true;
     // La provocation garde son tour : sinon le tour immédiat la consommerait avant que les ennemis jouent (v0.3.0)
     for (const effect of u.fx) if (effect.key !== "taunt") effect.fresh = false;

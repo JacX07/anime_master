@@ -625,7 +625,8 @@ Format : `## AAAA-MM-JJ — titre` puis symptôme, cause, correctif, occurrences
 - Cause : `revalidatePath("/", "layout")` dans les actions joueur invalidait les coquilles statiques de tout le site (`cacheComponents`). Côté base, des lectures complètes à chaque page ou action : puissance de collection (toutes les cartes et leurs personnages), `distinct` Prisma (fait en mémoire, relit toutes les lignes), catalogue des anime. Mesuré via `pg_stat_statements` sur la prod : plus de 100 M de lignes en 7 jours.
 - Correctif : `refresh()` dans les actions ; agrégats SQL (`$queryRaw`, `groupBy`) ; `"use cache"` sur le catalogue ; sondage du chat ralenti (branche `perf/egress-isr`).
 - À retenir : pour rafraîchir l'écran après une action, `refresh()` suffit (pages dynamiques) ; pas de `distinct` Prisma ni de `select` imbriqué sur une collection entière pour un simple total. La base Supabase dev (`.env`) compte aussi dans l'egress de l'organisation.
-- Occurrences : 1.
+- 2026-11-17/19 : egress prod à ~1,3–1,6 Go/jour les 15 et 16/11 (≈ 10 Go du 2 au 16/11, plan Free 5 Go), presque nul les jours sans combat. Mesuré sur la base **prod** (`pg_stat_statements` + table `Battle`) : un seul joueur (3 231 cartes) qui farme donjons et tour (125 à 175 combats par jour) suffit, soit environ 10 Mo par combat. Cause : chaque écran de combat ou d'équipe relit toute la collection, et Prisma ajoute une requête `Character WHERE id IN (…≈2 000 ids)` (`getStoryRoster`, `getArtifactInventory`, pages `/equipe`, `/combat`) ; `getAdventure` (≈ 12 requêtes) tourne aussi dans `SiteHeader` à chaque page. Mise en garde : le `.env` de dev pointait sur le projet Supabase **dev**, pas sur la prod ; il pointe maintenant sur un Postgres local (rôle `anime`, base `anime_dev`). La prod tourne sur la branche `production` : chercher la source des requêtes avec `git grep … origin/production`.
+- Occurrences : 2 (2026-11-09, 2026-11-17).
 
 ## 2026-11-09 — Tiroir de menu mobile réduit à une bande de 32 px
 
@@ -932,3 +933,40 @@ Format : `## AAAA-MM-JJ — titre` puis symptôme, cause, correctif, occurrences
 - **Symptôme** : sur un nouveau compte, après avoir passé le tutoriel, plus aucun clic ne fonctionne (pages autres que l'accueil, bureau).
 - **Cause** : l'annonce de mise à jour (`UpdateNotice`, `<dialog>` modal) était rendue dans `.mq-topbar`, masquée (`display: none`) hors accueil au profit de la barre fine. Différée pendant le tutoriel, elle s'ouvrait ensuite via `showModal()` sans boîte visible : toute la page devenait inerte.
 - **Correctif** : la modale est rendue dans `<body>` par un portail (`.mq-app-shell.release-layer`, même principe que `.tuto-layer`), avec `margin: auto` (le reset Tailwind la collait en haut à gauche). À retenir : ne jamais ouvrir un `<dialog>` modal dans un parent qui peut être masqué.
+
+## 2026-11-16 — Deux plantages du moteur trouvés par la simulation d'équilibrage UR
+- **Symptôme** : `Reduce of empty array` dans `autoAction` (`weakest(foes)`) et `Cannot read properties of null (reading 'effects')`, environ 1 combat sur 15 000 entre UR au hasard.
+- **Causes** : (1) Netero rejouait après Kannon (`replay`) alors que le seul ennemi restant était intouchable (Frieren) : le tour continué contournait le saut de tour `cutOffByDuel`. (2) Meruem, après avoir dévoré l'ultime Susanoo de Madara, gardait le kit Susanoo jusqu'à `applyAction` : l'IA choisissait le tertiaire Susanoo, puis la restauration du kit d'origine (vide) le remettait à `null` avant la résolution. Madara avait le même décalage, sans plantage.
+- **Correctif** : rejouer seulement s'il reste un ennemi atteignable ; restauration du kit (`restoreKit`) dès que la carte devient l'acteur, dans `currentActor`. Tests dans `check-kits-uniques.ts`. À retenir : un combat de 40 000 tirages au hasard (`battle()` en boucle) trouve ces cas rares ; à relancer après chaque lot de kits.
+
+## 2026-11-16 — Tests manuels bloqués par la fenêtre de copie (lot 3)
+- **Symptôme** : `check:raid` et `check:dungeon` échouaient (« Action impossible ») dès que l'équipe tirée contenait Yuuta ou Chrollo.
+- **Cause** : ces tests jouent `view.choices[0]` sans transmettre `choice` ; depuis le lot 3, ce premier choix peut être `decide`, qui exige une réponse.
+- **Correctif** : passer `choice: choice.choices?.[0]` (check-raid, check-dungeon ×2, check-story). À retenir : tout client qui rejoue `legalActions` doit transmettre `choices`.
+
+## 2026-11-16 — Serveur de dev resté sur l'ancien moteur après des modifications de `battle.ts`
+- **Symptôme** : en combat manuel, la carte Auswählen de Yhwach visait les ennemis et la fenêtre de choix ne s'ouvrait pas ; les mêmes actions rejouées en Node donnaient le bon kit.
+- **Cause** : le serveur Next (lancé avant les modifications) servait encore l'ancien `battle.ts` / `skill-data.json` aux actions serveur, alors que le client était à jour.
+- **Contournement** : arrêter le serveur, `rm -rf .next/dev`, relancer (voir aussi la mémoire « Dev stale CSS »). Pour diagnostiquer, comparer `view.choices` côté client et un rejeu Node du combat (`createBattle` + actions de la ligne `battle`).
+- **Autre piège (2e occurrence)** : `autoAction` ne passe pas par `legalActions` ; un sort refusé par `legalActions` (Auswählen sans allié) doit aussi être écarté dans `autoSpecial`, sinon « Action impossible » en Auto.
+
+## 2026-11-17 — Lot 4 de kits (poison cumulable, 10 malus, Dazai, Maomao, Frieren, Violet, Light, Marin, Askeladd, Chika)
+- Moteur : effets `poisonAmp`, `cleanse`, `detonate`, `antiMagic`, `dispel`, `noCrit`, `extendBuffs`, `deathNote`, `nameMark`, `control`, `cdCut`, `turnGauge` ; options `heal.fromCaster`, `stun.to`, `vulnerable.to`, `duel.lock/pierce` ; attaque de base `mult` et poison à `chance`. Recharges propres : `specialCooldownOf` (Dazai 2), `tertiaryCooldownOf` (Marin 7).
+- Pièges : un poison cumulé = plusieurs entrées `fx` de même clé ; l'affichage (`battle-replay`) est indexé par clé, donc le retrait d'un cumul renvoie un `status on` avec la somme restante (`logPoisonLeft`) au lieu d'un `off`. Le builder (`parseSpell`, `parseBuilderValue`) jette les champs inconnus : tout nouveau champ de sort ou d'attaque de base doit être déclaré dans `spell-schema.ts` / `builder-slots.ts`, sinon `check-builder` échoue. `check-combat-vfx` exige une entrée `STATUS_FX` (status-vfx.ts) par statut — `blessed` (lot 3) manquait.
+- Le serveur de dev s'arrête parfois juste après « Ready » sur un message de Next (vulnérabilité) : relancer la même commande suffit.
+- Vérifié : check-kits-uniques (lot 4 + 3 000 combats au hasard), suites de combat, builder, vfx, arène, raid, donjon, histoire, empereurs, TypeScript, ESLint ; combat manuel donjon One Piece 10 (Maomao, Light) et fiche d'Askeladd. Non rejoués à l'écran : Violet, Askeladd (duel), Marin, Chika, Dazai, Frieren, Death Note et Contrôle (tests moteur seulement).
+
+## 2026-11-17 — Deku (six alters)
+- Moteur : les alters sont des sorts `quirk0`…`quirk4` (src/lib/quirks.ts), avec `Unit.quirks`, `quirkIn`, `faJin`, `dangerIn`. Les recharges affichées passent par `spellWaits(st)` (battle.ts), partagé par `battles.ts` et `arena.ts` ; clés `id:quirkN`, `id:faJin`, `id:danger`.
+- Piège : `slotReady` / `slotsOf` remplacent les trois tests « special / tertiary / ultimate » copiés dans `turnActions`, `autoSpecial` et `disarmedStuck` ; un futur emplacement doit passer par eux.
+- Piège : `battles.ts` et `arena.ts` validaient le nom d'action avec leur propre liste (`isSpell`) : un nouveau nom de sort donnait « Action invalide. » à l'écran alors que tous les tests moteur passaient. `isSpell` vit maintenant dans battle.ts, à côté de `Spell`.
+- Auto : un sort qui ne fait qu'étourdir une cible choisie visait l'ennemi le plus fort, souvent un boss (insensible) : l'Auto ne le lançait jamais. Il vise maintenant le plus fort parmi les non-boss non immunisés.
+- Vérifié à l'écran (donjon One Piece 10 puis 1, compte agenttest) : main à 7 cartes, Embrayage, charge de Fa jin et Fa jin (1 508 contre 733 en attaque de base), Danger sense (coup fatal esquivé à 598 PV, puis K.O. pendant la recharge), Écran de fumée (aucun coup ciblé sur Deku, une zone l'achève), Voltige (Fouet noir prêt un tour plus tôt), Fouet noir, fiche du personnage.
+- `check-raid` (« 4 UR battent le boss Normal ») échoue au hasard, aussi sans ces changements (4 échecs sur 6 avant, 0 sur 6 après) : combat non semé. **Corrigé le 2026-11-19** (voir l'entrée du jour).
+
+## 2026-11-19 — Rééquilibrage de Deku, check-raid semé, Next 16.4.6
+- **Deku, multiplicateur sans effet** : passer Fa jin de ×1,5 à ×4,5 ne bougeait pas ses victoires simulées (49 → 50 %). Cause : l'Auto ne lançait Fa jin qu'à 200 % de charge, mais Deku enchaîne ses autres alters et n'attaque presque jamais en base, donc la charge ne montait pas. Correctif : l'Auto le lance dès qu'il est prêt, et ×2 (49 → 67 %). À retenir : avant de régler un multiplicateur, vérifier que l'Auto lance vraiment le sort.
+- **check-raid instable** : deux combats (« 4 UR battent le boss Normal » et « Plafond atteint ») tiraient leur graine avec `Math.random`. `startBattle` accepte une graine en 6ᵉ argument (tests seulement) ; la graine 7 bat les 5 boss de la rotation (sonde sur chaque semaine). 8/8 réussites ensuite.
+- **Worktree et Turbopack (2ᵉ occurrence, cf. 2026-11 tutoriel)** : un lien symbolique `img -> ../anime_master-postgres/img` casse `next build` (« webpack loader path … is outside configured roots »), même après l'avoir remplacé, tant que `.next` garde le cache. Correctif : copie en liens physiques (`cp -al`), `rm -rf .next`, et un vrai `node_modules` (`npm ci`) au lieu d'un lien.
+- **Aperçu T3** : l'onglet ne rend rien et les clics expirent quand il est masqué ou sous forte charge machine ; le fermer et en rouvrir un (`reuseExistingTab: false`) a suffi.
+

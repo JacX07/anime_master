@@ -1,6 +1,7 @@
 "use client";
 
 import { SINGLE_SPELL } from "@/lib/spell-rules";
+import { QUIRK_COOLDOWN, QUIRKS } from "@/lib/quirks";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { CardType, Rarity } from "@/generated/prisma/enums";
@@ -12,7 +13,7 @@ import { balanceSecondary, powerTertiaryDamage } from "@/lib/character-skills";
 import { TERTIARY_SPELLS } from "@/lib/tertiary-catalog";
 import { ULTIMATE_CATALOG } from "@/lib/ultimate-catalog";
 import { RARITY_NAMES, TYPE_LABELS } from "@/lib/labels";
-import { describeSpell, specialCooldownOf, spellOf, SPELL_TARGET_LABEL } from "@/lib/spells";
+import { describeSpell, specialCooldownOf, spellOf, tertiaryCooldownOf, SPELL_TARGET_LABEL } from "@/lib/spells";
 import { isMagicalSpell } from "@/lib/magic-skill";
 import { StatisticsPanel } from "./StatisticsPanel";
 import { ResourceArt } from "@/components/ResourceArt";
@@ -125,6 +126,13 @@ export function SpellList({ card }: { card: Pick<TeamCard, "characterId" | "rari
           <p>{basic ? describeBasicAttack(basic) : BASE_SPELL.text}</p>
         </li>
       )}
+      {(QUIRKS[card.characterId] ?? []).map((q) => (
+        <li key={q.name} tabIndex={0} title={describeSpell(q, true)}>
+          <b>● {q.name}</b> <small>Alter · {SPELL_TARGET_LABEL[q.target ?? "none"]}</small>
+          <p>{describeSpell(q, true)}</p>
+          <small>Rechargement : {QUIRK_COOLDOWN} tours de cette carte.</small>
+        </li>
+      ))}
       {!slots && (
         <li tabIndex={0} title={info.details}>
           <b><TypeIcon type={card.type} /> {SPELL_NAMES[card.type]}</b> <small>{info.target}</small>
@@ -143,7 +151,7 @@ export function SpellList({ card }: { card: Pick<TeamCard, "characterId" | "rari
         <li tabIndex={0} title={describeSpell(tertiary, true)}>
           <b>◇ {tertiary.name}</b>{isMagicalSpell(card, "tertiary", tertiary) && <small> · Magique</small>} <small>{SPELL_TARGET_LABEL[tertiary.target ?? "none"]}</small>
           <p>{describeSpell(tertiary, true)}</p>
-          <small>Rechargement : {BATTLE.tertiaryCooldown} tours de cette carte.</small>
+          <small>Rechargement : {tertiaryCooldownOf(card.characterId)} tours de cette carte.</small>
         </li>
       )}
       {ultimate && (
