@@ -68,10 +68,38 @@ async function main() {
     check("Lendemain : nouvel objectif, nouvelle récupération (+2)", again.claimed === true && again.crystals === 2);
 
     // --- Remise à zéro hebdomadaire : la semaine suivante repart de zéro
-    const nextWeek = new Date(periodWindow("weekly", now).end.getTime() + 3_600_000);
-    const qw = Object.fromEntries((await getPeriodicQuests(tag, nextWeek)).map((x) => [x.key, x]));
-    check("Semaine suivante : progression hebdomadaire à zéro", qw.weekly_wins.progress === 0 && qw.weekly_expeditions.progress === 0 && qw.weekly_pulls.progress === 0);
-    check("Semaine suivante : rien de récupéré", qw.weekly_wins.claimed === false);
+    const nextWeekTag = `quest-next-${Date.now()}`;
+    await prisma.user.create({
+      data: {
+        id: nextWeekTag,
+        name: nextWeekTag,
+        username: nextWeekTag,
+        email: `${nextWeekTag}@test.local`,
+        crystals: 0,
+        crystalsUpdatedAt: new Date(),
+      },
+    });
+
+    try {
+      const currentWeek = periodWindow("weekly", now);
+      const nextWeekStart = new Date(currentWeek.end);
+      const qw = Object.fromEntries(
+          (await getPeriodicQuests(nextWeekTag, nextWeekStart)).map((x) => [x.key, x])
+      );
+
+      check(
+          "Semaine suivante : progression hebdomadaire à zéro",
+          qw.weekly_wins.progress === 0 &&
+          qw.weekly_expeditions.progress === 0 &&
+          qw.weekly_pulls.progress === 0,
+          `${qw.weekly_wins.progress} victoires, ${qw.weekly_expeditions.progress} expéditions, ${qw.weekly_pulls.progress} paquets`
+      );
+
+      check("Semaine suivante : rien de récupéré", qw.weekly_wins.claimed === false);
+    } finally {
+      await prisma.user.delete({ where: { id: nextWeekTag } });
+    }
+
     check("Semaine : lundi 0 h (fenêtre hebdomadaire commence un lundi)", periodWindow("weekly", now).start.getDay() === 1);
     check("Catalogue : 3 quotidiennes et 4 hebdomadaires", PERIODIC_QUESTS.filter((d) => d.period === "daily").length === 3 && PERIODIC_QUESTS.filter((d) => d.period === "weekly").length === 4);
   } finally {
